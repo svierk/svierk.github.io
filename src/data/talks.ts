@@ -19,6 +19,7 @@ export const places = {
   tirana: { city: 'Tirana', country: 'Albania', flag: '🇦🇱', coords: [19.82, 41.33] },
   wroclaw: { city: 'Wrocław', country: 'Poland', flag: '🇵🇱', coords: [17.03, 51.11] },
   london: { city: 'London', country: 'UK', flag: '🇬🇧', coords: [-0.13, 51.51] },
+  hamburg: { city: 'Hamburg', country: 'Germany', flag: '🇩🇪', coords: [10.04, 53.57] },
 } as const satisfies Record<string, Place>;
 
 export type PlaceId = keyof typeof places;
@@ -49,11 +50,44 @@ export interface Talk {
   sessions: TalkSession[];
   /** True while the session details are not announced yet. */
   comingSoon?: boolean;
+  /** True when I hosted the event, not only spoke at it. */
+  host?: boolean;
   /** Event website. */
   url?: string;
 }
 
 export const talks: Talk[] = [
+  {
+    id: 'devops-dreamin-london-27',
+    event: "DevOps Dreamin' London '27",
+    date: '2027-01-28',
+    location: 'Convene 22 Bishopsgate, London, UK',
+    place: 'london',
+    sessions: [
+      {
+        title: 'Case Studies: Successful Implementations of DevOps Processes to Reduce Deployment Risk',
+      },
+      {
+        title: 'Design a DevOps Strategy for Multi-Org Implementations',
+      },
+    ],
+    url: 'https://devopsdreamin.com/',
+  },
+  {
+    id: 'tcg-hamburg-26-q4',
+    event: 'Trailblazer Community Group Hamburg',
+    date: '2026-12-03',
+    location: 'Capgemini, Hamburg, Germany',
+    place: 'hamburg',
+    host: true,
+    sessions: [
+      {
+        title: 'Game Over for the UI? The Interface Shift of the Salesforce Platform',
+        repo: 'https://github.com/svierk/polyglot-arcade',
+      },
+    ],
+    url: 'https://trailblazercommunitygroups.com/events/details/salesforce-salesforce-admin-group-hamburg-germany-presents-user-group-q4-treffen-bei-capgemini/',
+  },
   {
     id: 'dreamforce-26',
     event: "Dreamforce '26",

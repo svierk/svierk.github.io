@@ -31,7 +31,12 @@ const dateLabel = end
         talk.event
       )}
     </h3>
-    {upcoming && <span class="chip">{t('speaking.upcoming')}</span>}
+    {(talk.host || upcoming) && (
+      <span class="chips">
+        {talk.host && <span class="chip host">{t('speaking.host')}</span>}
+        {upcoming && <span class="chip">{t('speaking.upcoming')}</span>}
+      </span>
+    )}
   </div>
   <p class="muted meta">
     {dateLabel} · <span class="flag" aria-hidden="true">{place.flag}</span> {talk.location}
@@ -113,6 +118,20 @@ const dateLabel = end
     align-items: baseline;
     justify-content: space-between;
     gap: 0.75rem;
+  }
+
+  .chips {
+    display: inline-flex;
+    gap: 0.35rem;
+    flex-shrink: 0;
+  }
+
+  /* A role, not a status - kept neutral so it never competes with the
+     accent-coloured "Upcoming" chip. */
+  .chip.host {
+    color: var(--text-muted);
+    background: transparent;
+    border-color: var(--border);
   }
 
   h3 {
