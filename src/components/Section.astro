@@ -1,15 +1,30 @@
 ---
 interface Props {
   id: string;
+  /** Position on the page, shown as "01", "02", … in the label. */
+  index: number;
+  /** Section name, set as the small label above the headline. */
   title: string;
+  headline: string;
   subtitle?: string;
 }
 
-const { id, title, subtitle } = Astro.props;
+const { id, index, title, headline, subtitle } = Astro.props;
 ---
 
 <section {id} class="section container">
-  <h2 class="section-title">{title}</h2>
-  {subtitle && <p class="section-subtitle">{subtitle}</p>}
+  <header class="section-head" data-reveal>
+    <h2 class="section-title">
+      <span class="eyebrow"><span class="index">{String(index).padStart(2, '0')}</span>{title}</span>
+      <span class="headline">{headline}</span>
+    </h2>
+    {subtitle && <p class="section-subtitle">{subtitle}</p>}
+  </header>
   <slot />
 </section>
+
+<style>
+  .headline {
+    display: block;
+  }
+</style>

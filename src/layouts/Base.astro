@@ -1,4 +1,5 @@
 ---
+import { Font } from 'astro:assets';
 import portrait from '../assets/portrait.jpg';
 import { profile } from '../data/profile';
 import type { Lang } from '../i18n/ui';
@@ -34,6 +35,8 @@ const canonical = new URL(lang === 'en' ? '/' : '/de/', Astro.site);
     <meta property="og:url" content={canonical} />
     <meta property="og:image" content={new URL(portrait.src, Astro.site)} />
     <meta name="generator" content={Astro.generator} />
+    <Font cssVariable="--font-display" preload />
+    <Font cssVariable="--font-body" preload />
     <script is:inline>
       (function () {
         var stored = localStorage.getItem('theme');
@@ -44,10 +47,71 @@ const canonical = new URL(lang === 'en' ? '/' : '/de/', Astro.site);
               ? 'light'
               : 'dark';
         document.documentElement.dataset.theme = theme;
+
+        // Scroll reveals hide content until it scrolls into view. Opt in only
+        // when the observer exists and motion is welcome; if the script at the
+        // end of <body> never runs, everything shows after a moment anyway.
+        if ('IntersectionObserver' in window && !window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
+          var root = document.documentElement;
+          root.classList.add('reveal');
+          setTimeout(function () {
+            if (!root.dataset.revealReady) root.classList.remove('reveal');
+          }, 2500);
+        }
       })();
     </script>
   </head>
   <body>
     <slot />
+    <script is:inline>
+      /*
+       * Fades content in as it scrolls into view. Mark a single element with
+       * data-reveal (="left" | "right" | "scale" for other directions), or a
+       * container with data-reveal-group to stagger all of its children.
+       * Inline on purpose: it has to be in place before the first paint.
+       */
+      (function () {
+        var root = document.documentElement;
+        if (!root.classList.contains('reveal')) return;
+        root.dataset.revealReady = 'true';
+
+        var STAGGER = 80;
+        var MAX_STAGGER = 4;
+
+        var finish = function (event) {
+          if (event.target === event.currentTarget && event.propertyName === 'opacity') {
+            event.currentTarget.classList.remove('is-revealing');
+            event.currentTarget.removeEventListener('transitionend', finish);
+          }
+        };
+
+        var observer = new IntersectionObserver(
+          function (entries) {
+            var batch = 0;
+            entries.forEach(function (entry) {
+              if (!entry.isIntersecting) return;
+              var el = entry.target;
+              observer.unobserve(el);
+              // Children of a group arriving together enter one after another.
+              if (el.parentElement && el.parentElement.hasAttribute('data-reveal-group')) {
+                el.style.setProperty('--reveal-stagger', Math.min(batch, MAX_STAGGER) * STAGGER + 'ms');
+                batch += 1;
+              }
+              el.addEventListener('transitionend', finish);
+              el.classList.add('is-revealed', 'is-revealing');
+              // Safety net in case the transition is interrupted.
+              setTimeout(function () {
+                el.classList.remove('is-revealing');
+              }, 2200);
+            });
+          },
+          { threshold: 0.12, rootMargin: '0px 0px -6% 0px' }
+        );
+
+        document.querySelectorAll('[data-reveal], [data-reveal-group] > *').forEach(function (el) {
+          observer.observe(el);
+        });
+      })();
+    </script>
   </body>
 </html>

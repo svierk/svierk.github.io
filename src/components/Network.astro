@@ -1,0 +1,266 @@
+---
+/**
+ * Drifting point network behind the whole page - nodes that link up when they
+ * come close, a nod to neural nets and connected systems. Purely decorative.
+ *
+ * A single fixed canvas the size of the viewport. It is at full strength over
+ * the hero and dims once the reader scrolls into the text-heavy sections;
+ * scrolling also nudges the nodes upwards, so the network moves with the page.
+ * Mouse movement lights up and gently pulls the links nearby.
+ */
+---
+
+<site-network aria-hidden="true">
+  <canvas></canvas>
+</site-network>
+
+<script>
+  interface Node {
+    x: number;
+    y: number;
+    vx: number;
+    vy: number;
+    r: number;
+    /** Index into the colour list. */
+    c: number;
+  }
+
+  /** Nodes closer than this (CSS px) are linked. */
+  const LINK = 140;
+  /** Radius around the pointer in which links light up and nodes drift closer. */
+  const FOCUS = 180;
+  /** One node per this many square pixels, capped below. */
+  const DENSITY = 11000;
+  const MAX_NODES = 110;
+  /** How far the nodes travel per pixel scrolled - well below 1 reads as depth. */
+  const PARALLAX = 0.15;
+  /** Strength once the hero is scrolled past, relative to the hero itself. */
+  const DIMMED = 0.5;
+  /** Without gutters beside the content the network sits right on the text. */
+  const NARROW = 0.65;
+
+  class SiteNetwork extends HTMLElement {
+    private canvas!: HTMLCanvasElement;
+    private ctx!: CanvasRenderingContext2D;
+    private w = 0;
+    private h = 0;
+    private dpr = 1;
+    private nodes: Node[] = [];
+    private pointer = { x: -9999, y: -9999 };
+    private raf = 0;
+    private lastScroll = 0;
+    private reduced = matchMedia('(prefers-reduced-motion: reduce)');
+    private narrow = matchMedia('(max-width: 1099px)');
+    private colors: string[] = [];
+    private line = '0, 0, 0';
+    private accent = '0, 0, 0';
+    private dotAlpha = 0.85;
+    private lineAlpha = 0.2;
+
+    connectedCallback() {
+      const canvas = this.querySelector('canvas');
+      const ctx = canvas?.getContext('2d');
+      if (!canvas || !ctx) return;
+      this.canvas = canvas;
+      this.ctx = ctx;
+      this.lastScroll = window.scrollY;
+
+      this.readColors();
+      new MutationObserver(() => {
+        this.readColors();
+        this.schedule();
+      }).observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] });
+
+      new ResizeObserver(() => this.resize()).observe(this);
+      this.resize();
+
+      window.addEventListener(
+        'pointermove',
+        (event) => {
+          // A finger scrolling the page should not drag the network along.
+          if (event.pointerType !== 'mouse') return;
+          this.pointer.x = event.clientX;
+          this.pointer.y = event.clientY;
+        },
+        { passive: true }
+      );
+      document.documentElement.addEventListener('pointerleave', () => {
+        this.pointer.x = this.pointer.y = -9999;
+      });
+      // A still frame (reduced motion) has to follow the dimming as well.
+      window.addEventListener('scroll', () => this.schedule(), { passive: true });
+
+      document.addEventListener('visibilitychange', () => this.schedule());
+      this.reduced.addEventListener('change', () => this.schedule());
+
+      this.schedule();
+    }
+
+    private readColors() {
+      const styles = getComputedStyle(this);
+      const read = (name: string, fallback: string) => styles.getPropertyValue(name).trim() || fallback;
+      this.colors = [read('--net-a', '77, 163, 255'), read('--net-b', '139, 92, 246'), read('--net-c', '94, 234, 212')];
+      this.line = read('--net-line', '77, 163, 255');
+      this.accent = this.colors[2];
+      this.dotAlpha = Number(read('--net-dot-alpha', '0.85'));
+      this.lineAlpha = Number(read('--net-line-alpha', '0.2'));
+    }
+
+    private seed(count: number) {
+      return Array.from({ length: count }, () => ({
+        x: Math.random() * this.w,
+        y: Math.random() * this.h,
+        vx: (Math.random() - 0.5) * 0.35,
+        vy: (Math.random() - 0.5) * 0.35,
+        r: 1 + Math.random() * 1.8,
+        c: Math.floor(Math.random() * 3),
+      }));
+    }
+
+    private resize() {
+      const w = this.clientWidth;
+      const h = this.clientHeight;
+      if (!w || !h) return;
+
+      this.dpr = Math.min(window.devicePixelRatio || 1, 2);
+      this.canvas.width = Math.round(w * this.dpr);
+      this.canvas.height = Math.round(h * this.dpr);
+      this.ctx.setTransform(this.dpr, 0, 0, this.dpr, 0, 0);
+
+      const count = Math.round(Math.min(MAX_NODES, (w * h) / DENSITY));
+      if (this.nodes.length === 0 || w !== this.w) {
+        this.w = w;
+        this.h = h;
+        this.nodes = this.seed(count);
+      } else {
+        // Only the height moved - typically a mobile address bar. Stretch the
+        // existing nodes instead of reshuffling them under the reader's eyes.
+        const scale = h / this.h;
+        for (const node of this.nodes) node.y *= scale;
+        this.h = h;
+        if (count > this.nodes.length) this.nodes.push(...this.seed(count - this.nodes.length));
+        else this.nodes.length = count;
+      }
+
+      this.schedule();
+    }
+
+    /** 1 over the hero, easing down to DIMMED once it has scrolled out. */
+    private intensity() {
+      const hero = document.querySelector<HTMLElement>('.hero');
+      const fadeOver = hero ? hero.offsetHeight : this.h;
+      const progress = Math.min(1, Math.max(0, window.scrollY / fadeOver));
+      return (1 - (1 - DIMMED) * progress) * (this.narrow.matches ? NARROW : 1);
+    }
+
+    private running() {
+      return !document.hidden && !this.reduced.matches;
+    }
+
+    private schedule() {
+      if (this.raf) return;
+      if (this.running()) {
+        this.raf = requestAnimationFrame(() => this.frame());
+      } else {
+        // Still frame: for reduced motion, and after a theme switch.
+        this.raf = requestAnimationFrame(() => {
+          this.raf = 0;
+          this.draw();
+        });
+      }
+    }
+
+    private frame() {
+      this.raf = 0;
+      const { nodes, w, h, pointer } = this;
+
+      // Scrolling carries the nodes along a little, wrapping at the edges.
+      const scrolled = window.scrollY - this.lastScroll;
+      this.lastScroll = window.scrollY;
+      const shift = Math.max(-40, Math.min(40, scrolled * PARALLAX));
+
+      for (const node of nodes) {
+        node.x += node.vx;
+        node.y += node.vy - shift;
+        if (node.x < 0 || node.x > w) node.vx *= -1;
+        if (node.y < -LINK / 2) node.y += h + LINK;
+        else if (node.y > h + LINK / 2) node.y -= h + LINK;
+
+        const dx = pointer.x - node.x;
+        const dy = pointer.y - node.y;
+        const distance = Math.hypot(dx, dy);
+        if (distance < 200 && distance > 1) {
+          node.x += (dx / distance) * 0.25;
+          node.y += (dy / distance) * 0.25;
+        }
+      }
+
+      this.draw();
+      if (this.running()) this.raf = requestAnimationFrame(() => this.frame());
+    }
+
+    private draw() {
+      const { ctx, nodes, pointer } = this;
+      const strengthScale = this.intensity();
+      ctx.clearRect(0, 0, this.w, this.h);
+
+      for (let i = 0; i < nodes.length; i += 1) {
+        const a = nodes[i];
+        for (let j = i + 1; j < nodes.length; j += 1) {
+          const b = nodes[j];
+          const distance = Math.hypot(a.x - b.x, a.y - b.y);
+          if (distance >= LINK) continue;
+
+          const near = Math.hypot((a.x + b.x) / 2 - pointer.x, (a.y + b.y) / 2 - pointer.y) < FOCUS;
+          const strength = 1 - distance / LINK;
+          const alpha = near ? 0.7 : this.lineAlpha * strengthScale;
+          ctx.strokeStyle = `rgba(${near ? this.accent : this.line}, ${strength * alpha})`;
+          ctx.lineWidth = near ? 1.2 : 0.7;
+          ctx.beginPath();
+          ctx.moveTo(a.x, a.y);
+          ctx.lineTo(b.x, b.y);
+          ctx.stroke();
+        }
+      }
+
+      const dotAlpha = this.dotAlpha * strengthScale;
+      for (const node of nodes) {
+        const color = this.colors[node.c];
+        ctx.fillStyle = `rgba(${color}, ${dotAlpha})`;
+        ctx.shadowColor = `rgba(${color}, ${dotAlpha * 0.9})`;
+        ctx.shadowBlur = 8;
+        ctx.beginPath();
+        ctx.arc(node.x, node.y, node.r, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      ctx.shadowBlur = 0;
+    }
+  }
+
+  customElements.define('site-network', SiteNetwork);
+</script>
+
+<style>
+  site-network {
+    position: fixed;
+    inset: 0;
+    z-index: -1;
+    display: block;
+    pointer-events: none;
+  }
+
+  canvas {
+    display: block;
+    width: 100%;
+    height: 100%;
+  }
+
+  /* With gutters beside the content, calm the network down behind the text
+     column and let it come through at the sides. */
+  @media (min-width: 1100px) {
+    site-network {
+      -webkit-mask-image: linear-gradient(90deg, #000 5%, rgb(0 0 0 / 0.55) 30%, rgb(0 0 0 / 0.55) 55%, #000 88%);
+      mask-image: linear-gradient(90deg, #000 5%, rgb(0 0 0 / 0.55) 30%, rgb(0 0 0 / 0.55) 55%, #000 88%);
+    }
+  }
+</style>

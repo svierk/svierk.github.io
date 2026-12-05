@@ -1,7 +1,7 @@
 ---
 import Globe from './Globe.astro';
 import TalkCard from './TalkCard.astro';
-import { talks } from '../data/talks';
+import { places, talks } from '../data/talks';
 import type { Lang } from '../i18n/ui';
 import { useTranslations } from '../i18n/utils';
 import { buildGlobeCities, isUpcoming, speakingStats } from '../lib/speaking';
@@ -34,19 +34,19 @@ const hiddenCount = Math.max(sortedTalks.length - PAGE_SIZE, 0);
 ---
 
 <div class="speaking" data-speaking data-page-size={PAGE_SIZE}>
-  <div class="globe-col">
+  <div class="globe-col" data-reveal="scale">
     <dl class="stats">
       <div class="stat">
         <dt>{t('speaking.statEvents')}</dt>
-        <dd>{stats.events}</dd>
+        <dd data-stat="events">{stats.events}</dd>
       </div>
       <div class="stat">
         <dt>{t('speaking.statCountries')}</dt>
-        <dd>{stats.countries}</dd>
+        <dd data-stat="countries">{stats.countries}</dd>
       </div>
       <div class="stat">
         <dt>{t('speaking.statSessions')}</dt>
-        <dd>{stats.sessions}</dd>
+        <dd data-stat="sessions">{stats.sessions}</dd>
       </div>
     </dl>
 
@@ -71,7 +71,7 @@ const hiddenCount = Math.max(sortedTalks.length - PAGE_SIZE, 0);
   </div>
 
   <div class="list-col">
-    <ol class="timeline">
+    <ol class="timeline" data-reveal-group>
       {
         sortedTalks.map((talk, index) => (
           <li
@@ -79,6 +79,8 @@ const hiddenCount = Math.max(sortedTalks.length - PAGE_SIZE, 0);
             data-upcoming={String(upcomingIds.has(talk.id))}
             data-year={talk.date.slice(0, 4)}
             data-place={talk.place}
+            data-country={places[talk.place].country}
+            data-sessions={talk.sessions.length}
             hidden={index >= PAGE_SIZE}
           >
             <TalkCard {talk} {lang} upcoming={upcomingIds.has(talk.id)} />
@@ -141,6 +143,8 @@ const hiddenCount = Math.max(sortedTalks.length - PAGE_SIZE, 0);
     const pager = section.querySelector<HTMLButtonElement>('.pager-button')!;
     const pagerLabel = pager.querySelector<HTMLSpanElement>('.pager-label')!;
     const globe = section.querySelector<GlobeElement>('speaking-globe');
+    const statEls = [...section.querySelectorAll<HTMLElement>('[data-stat]')];
+    const reduced = matchMedia('(prefers-reduced-motion: reduce)');
 
     /** 'all' | 'upcoming' | 'year:<yyyy>' | 'place:<id>' */
     let filter = 'all';
@@ -164,6 +168,41 @@ const hiddenCount = Math.max(sortedTalks.length - PAGE_SIZE, 0);
       return [[...ids], null];
     };
 
+    /** Shown value per counter, so a tween starts where the last one ended. */
+    const shown = new Map(statEls.map((el) => [el, Number(el.textContent)]));
+    const tweens = new Map<HTMLElement, number>();
+
+    /** Counts a stat up or down to its new value. */
+    const setStat = (el: HTMLElement, target: number) => {
+      const from = shown.get(el) ?? target;
+      cancelAnimationFrame(tweens.get(el) ?? 0);
+      shown.set(el, target);
+      if (from === target || reduced.matches) {
+        el.textContent = String(target);
+        return;
+      }
+
+      const start = performance.now();
+      const step = (now: number) => {
+        const k = Math.min(1, (now - start) / 450);
+        const eased = 1 - Math.pow(1 - k, 3);
+        el.textContent = String(Math.round(from + (target - from) * eased));
+        if (k < 1) tweens.set(el, requestAnimationFrame(step));
+      };
+      tweens.set(el, requestAnimationFrame(step));
+    };
+
+    /** The counters above the globe describe whatever the filter lets through. */
+    const updateStats = () => {
+      const picked = items.filter((item) => matches(item));
+      const values: Record<string, number> = {
+        events: picked.length,
+        countries: new Set(picked.map((item) => item.dataset.country)).size,
+        sessions: picked.reduce((total, item) => total + Number(item.dataset.sessions), 0),
+      };
+      for (const el of statEls) setStat(el, values[el.dataset.stat!]);
+    };
+
     const render = () => {
       let matched = 0;
       for (const item of items) {
@@ -179,6 +218,7 @@ const hiddenCount = Math.max(sortedTalks.length - PAGE_SIZE, 0);
       placeChip.hidden = !filter.startsWith('place:');
       for (const chip of chips) chip.setAttribute('aria-pressed', String(chip.dataset.filter === filter));
 
+      updateStats();
       globe?.update?.(...globeState());
     };
 
@@ -273,6 +313,9 @@ const hiddenCount = Math.max(sortedTalks.length - PAGE_SIZE, 0);
 
   .stat dd {
     margin: 0;
+    /* Digits of equal width, so the counters don't jitter while counting. */
+    font-variant-numeric: tabular-nums;
+    font-family: var(--display);
     font-size: 1.7rem;
     font-weight: 700;
     line-height: 1.15;
@@ -284,6 +327,7 @@ const hiddenCount = Math.max(sortedTalks.length - PAGE_SIZE, 0);
   }
 
   .stat dt {
+    font-family: var(--display);
     font-size: 0.7rem;
     font-weight: 600;
     letter-spacing: 0.07em;

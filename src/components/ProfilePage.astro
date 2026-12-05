@@ -4,6 +4,7 @@ import FeaturedCard from './FeaturedCard.astro';
 import Footer from './Footer.astro';
 import Hero from './Hero.astro';
 import Nav from './Nav.astro';
+import Network from './Network.astro';
 import PagedList from './PagedList.astro';
 import ProjectCard from './ProjectCard.astro';
 import Section from './Section.astro';
@@ -34,17 +35,18 @@ const SESSION_PAGE_SIZE = 4;
 ---
 
 <Base {lang}>
+  <Network />
   <Nav {lang} />
   <main>
     <Hero {lang} />
 
-    <Section id="speaking" title={t('speaking.title')} subtitle={t('speaking.subtitle')}>
+    <Section id="speaking" index={1} title={t('speaking.title')} headline={t('speaking.headline')} subtitle={t('speaking.subtitle')}>
       <Speaking {lang} />
     </Section>
 
-    <Section id="sessions" title={t('sessions.title')} subtitle={t('sessions.subtitle')}>
+    <Section id="sessions" index={2} title={t('sessions.title')} headline={t('sessions.headline')} subtitle={t('sessions.subtitle')}>
       <PagedList pageSize={SESSION_PAGE_SIZE} total={liveSessions.length} label={t('common.showMore')} itemDisplay="flex">
-        <div class="grid-2" data-paged-items>
+        <div class="grid-2" data-paged-items data-reveal-group>
           {liveSessions.map((session, index) => (
             <VideoCard {session} {lang} hidden={index >= SESSION_PAGE_SIZE} />
           ))}
@@ -52,18 +54,18 @@ const SESSION_PAGE_SIZE = 4;
       </PagedList>
     </Section>
 
-    <Section id="featured" title={t('featured.title')} subtitle={t('featured.subtitle')}>
-      <div class="grid-2">
+    <Section id="featured" index={3} title={t('featured.title')} headline={t('featured.headline')} subtitle={t('featured.subtitle')}>
+      <div class="grid-2" data-reveal-group>
         {features.map((feature) => <FeaturedCard {feature} {lang} />)}
       </div>
     </Section>
 
-    <Section id="blog" title={t('blog.title')} subtitle={t('blog.subtitle')}>
+    <Section id="blog" index={4} title={t('blog.title')} headline={t('blog.headline')} subtitle={t('blog.subtitle')}>
       <ArticleList {articles} {lang} mediumUrl="https://medium.com/@svierk" />
     </Section>
 
-    <Section id="opensource" title={t('opensource.title')} subtitle={t('opensource.subtitle')}>
-      <div class="grid-2">
+    <Section id="opensource" index={5} title={t('opensource.title')} headline={t('opensource.headline')} subtitle={t('opensource.subtitle')}>
+      <div class="grid-2" data-reveal-group>
         {projects.map((project) => <ProjectCard {project} {lang} meta={repoMeta[project.repo]} />)}
       </div>
       <p class="view-all">

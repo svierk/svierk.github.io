@@ -16,7 +16,7 @@ const t = useTranslations(lang);
 {
   articles.length > 0 ? (
     <>
-      <ul class="articles">
+      <ul class="articles" data-reveal-group>
         {articles.map((article) => (
           <li class="card">
             <a href={article.url} target="_blank" rel="noopener noreferrer">
@@ -26,7 +26,7 @@ const t = useTranslations(lang);
                 <span class="muted meta">
                   <time datetime={article.date.toISOString()}>{formatDate(article.date, lang)}</time>
                   <span class="dot" aria-hidden="true">·</span>
-                  {article.minutes} {t('blog.minRead')}
+                  <span class="read-time">{article.minutes} {t('blog.minRead')}</span>
                 </span>
               </span>
             </a>
@@ -101,9 +101,17 @@ const t = useTranslations(lang);
 
   .meta {
     display: flex;
+    flex-wrap: wrap;
     align-items: center;
-    gap: 0.4rem;
+    column-gap: 0.4rem;
     font-size: 0.85rem;
+  }
+
+  /* On a narrow card the date or the reading time moves to the next line
+     as a whole, rather than breaking in the middle of "22. September". */
+  .meta time,
+  .read-time {
+    white-space: nowrap;
   }
 
   .meta .dot {

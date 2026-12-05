@@ -136,7 +136,20 @@ const t = useTranslations(lang);
     private lambda = 14;
     private phi = 22;
     private anim: { t0: number; l0: number; l1: number; p0: number; p1: number } | null = null;
-    private drag: { x: number; y: number; l: number; p: number; moved: boolean } | null = null;
+    private drag: {
+      id: number;
+      x: number;
+      y: number;
+      l: number;
+      p: number;
+      moved: boolean;
+      lastX: number;
+      lastT: number;
+    } | null = null;
+    /** Spin left over from a flick, in degrees per millisecond. */
+    private velocity = 0;
+    /** Swallows the click that may follow a drag which started on a marker. */
+    private dragEndedAt = 0;
 
     private hovering = false;
     /** Auto-rotation resumes once the clock passes this. */
@@ -152,6 +165,8 @@ const t = useTranslations(lang);
     private visible: Set<string> | null = null;
 
     private reduced = matchMedia('(prefers-reduced-motion: reduce)');
+    /** Touch screens get roomier markers - see layoutMarkers. */
+    private coarse = matchMedia('(pointer: coarse)');
     private colors = { core: '#172234', shell: '#0b0e14', rim: '#333', dot: '#999', glow: '#0000', stick: '#4da3ff' };
 
     connectedCallback() {
@@ -243,7 +258,8 @@ const t = useTranslations(lang);
 
     /** Holds the auto-rotation for a while after an interaction. */
     private nudge(ms: number) {
-      this.idleAt = performance.now() + ms;
+      // Never shorten a pause another interaction asked for.
+      this.idleAt = Math.max(this.idleAt, performance.now() + ms);
       this.kick();
     }
 
@@ -334,37 +350,78 @@ const t = useTranslations(lang);
         this.nudge(1500);
       });
 
+      /** Movement (CSS px) after which a press counts as a drag, not a tap. */
+      const DRAG_SLOP = 6;
+
+      // A drag may start anywhere, markers included - on a phone the markers'
+      // tap areas cover much of Europe, and refusing to spin there made the
+      // globe feel stuck. A press only becomes a drag once it moves, so a
+      // plain tap still reaches the marker underneath.
       this.stage.addEventListener('pointerdown', (event) => {
-        // Let the marker buttons handle their own clicks.
-        if ((event.target as HTMLElement).closest('.marker')) return;
-        this.drag = { x: event.clientX, y: event.clientY, l: this.lambda, p: this.phi, moved: false };
-        this.anim = null;
-        this.stage.classList.add('is-dragging');
-        this.stage.setPointerCapture(event.pointerId);
+        if (event.pointerType === 'mouse' && event.button !== 0) return;
+        this.drag = {
+          id: event.pointerId,
+          x: event.clientX,
+          y: event.clientY,
+          l: this.lambda,
+          p: this.phi,
+          moved: false,
+          lastX: event.clientX,
+          lastT: event.timeStamp,
+        };
+        this.velocity = 0;
         this.kick();
       });
 
       this.stage.addEventListener('pointermove', (event) => {
-        if (!this.drag) return;
+        const drag = this.drag;
+        if (!drag || event.pointerId !== drag.id) return;
         const perPixel = 180 / (this.size * 0.9);
-        const dx = event.clientX - this.drag.x;
-        const dy = event.clientY - this.drag.y;
-        if (Math.abs(dx) + Math.abs(dy) > 3) this.drag.moved = true;
-        this.lambda = this.drag.l - dx * perPixel;
-        this.phi = Math.max(-60, Math.min(60, this.drag.p + dy * perPixel));
+        const dx = event.clientX - drag.x;
+        const dy = event.clientY - drag.y;
+
+        if (!drag.moved) {
+          if (Math.abs(dx) + Math.abs(dy) < DRAG_SLOP) return;
+          drag.moved = true;
+          this.anim = null;
+          this.stage.classList.add('is-dragging');
+          // Captured only now: capturing on press would steal the click from a marker.
+          this.stage.setPointerCapture(event.pointerId);
+        }
+
+        this.lambda = drag.l - dx * perPixel;
+        this.phi = Math.max(-60, Math.min(60, drag.p + dy * perPixel));
+
+        // Smoothed horizontal speed, handed over to the flick on release.
+        const dt = event.timeStamp - drag.lastT;
+        if (dt > 0) {
+          const speed = (-(event.clientX - drag.lastX) * perPixel) / dt;
+          this.velocity = this.velocity * 0.3 + speed * 0.7;
+        }
+        drag.lastX = event.clientX;
+        drag.lastT = event.timeStamp;
       });
 
-      const release = () => {
-        if (!this.drag) return;
+      const release = (event: PointerEvent, flick: boolean) => {
+        const drag = this.drag;
+        if (!drag || event.pointerId !== drag.id) return;
         this.drag = null;
         this.stage.classList.remove('is-dragging');
+        if (!drag.moved) return;
+
+        this.dragEndedAt = performance.now();
+        // Holding still before letting go means no flick.
+        const resting = event.timeStamp - drag.lastT > 80;
+        this.velocity = flick && !resting && !this.reduced.matches ? Math.max(-0.5, Math.min(0.5, this.velocity)) : 0;
         this.nudge(2500);
       };
-      this.stage.addEventListener('pointerup', release);
-      this.stage.addEventListener('pointercancel', release);
+      this.stage.addEventListener('pointerup', (event) => release(event, true));
+      // The browser took over, typically for a vertical page scroll.
+      this.stage.addEventListener('pointercancel', (event) => release(event, false));
 
       for (const city of this.cities) {
         city.el.addEventListener('click', () => {
+          if (performance.now() - this.dragEndedAt < 350) return;
           this.dispatchEvent(new CustomEvent('place-select', { detail: city.id, bubbles: true }));
         });
         city.el.addEventListener('pointerenter', () => this.nudge(2500));
@@ -394,7 +451,12 @@ const t = useTranslations(lang);
         this.lambda = this.anim.l0 + (this.anim.l1 - this.anim.l0) * ease;
         this.phi = this.anim.p0 + (this.anim.p1 - this.anim.p0) * ease;
         if (k >= 1) this.anim = null;
+      } else if (!this.drag && Math.abs(this.velocity) > 0.002) {
+        // Coasting after a flick, slowing down smoothly.
+        this.lambda += this.velocity * dt;
+        this.velocity *= Math.exp(-dt / 300);
       } else if (this.spinning(now)) {
+        this.velocity = 0;
         // ~3 degrees a second, framerate independent.
         this.lambda -= 0.003 * dt;
       }
@@ -404,7 +466,7 @@ const t = useTranslations(lang);
 
       if (!this.onScreen || document.hidden) return;
 
-      if (this.anim || this.drag || this.spinning(now)) {
+      if (this.anim || this.drag || Math.abs(this.velocity) > 0.002 || this.spinning(now)) {
         this.kick();
         return;
       }
@@ -518,8 +580,12 @@ const t = useTranslations(lang);
     private layoutMarkers(cx: number, cy: number, radius: number) {
       /** How far a marker floats above its city, in CSS pixels. */
       const LIFT = 9;
-      /** Clear space between two marker edges. */
-      const GAP = 4;
+      /**
+       * Clear space between two marker edges. On touch screens it matches the
+       * two enlarged tap areas (9px each, see .marker::before), so that a tap
+       * on Berlin cannot land on Wroclaw's tap area lying on top of it.
+       */
+      const GAP = this.coarse.matches ? 18 : 4;
 
       const shown: City[] = [];
 
@@ -687,10 +753,15 @@ const t = useTranslations(lang);
     }
   }
 
-  .marker:hover .pin,
   .marker:focus-visible .pin,
   .marker[aria-pressed='true'] .pin {
     transform: scale(1.35);
+  }
+
+  @media (hover: hover) {
+    .marker:hover .pin {
+      transform: scale(1.35);
+    }
   }
 
   .marker[aria-pressed='true'] .pin,
@@ -767,10 +838,26 @@ const t = useTranslations(lang);
     transform: none;
   }
 
-  .marker:hover .tip,
   .marker:focus-visible .tip {
     opacity: 1;
     visibility: visible;
+  }
+
+  /* Hover only where hovering exists. On touch, iOS treats a tap that would
+     reveal hover content as a hover and needs a second tap to click - so
+     there the tooltip belongs to the city that has been picked instead. */
+  @media (hover: hover) {
+    .marker:hover .tip {
+      opacity: 1;
+      visibility: visible;
+    }
+  }
+
+  @media (hover: none) {
+    .marker[aria-pressed='true'] .tip {
+      opacity: 1;
+      visibility: visible;
+    }
   }
 
   .tip-city {

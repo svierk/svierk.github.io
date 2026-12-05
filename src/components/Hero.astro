@@ -13,38 +13,72 @@ interface Props {
 
 const { lang } = Astro.props;
 const t = useTranslations(lang);
+
+// The surname carries the gradient.
+const split = profile.name.lastIndexOf(' ');
+const firstName = profile.name.slice(0, split + 1);
+const lastName = profile.name.slice(split + 1);
 ---
 
-<section class="hero container">
-  <div class="intro">
-    <div class="text">
-      <p class="greeting">{t('hero.greeting')}</p>
-      <h1>{profile.name}</h1>
-      <p class="role">{t('hero.role')}</p>
-      <p class="tagline">{t('hero.tagline')}</p>
-      <div class="meta">
-        <span class="location muted">
-          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-            <path d="M20 10c0 6-8 12-8 12s-8-6-8-12a8 8 0 0 1 16 0Z"></path>
-            <circle cx="12" cy="10" r="3"></circle>
-          </svg>
-          {t('hero.location')}
-        </span>
-        <SocialLinks />
+<section class="hero">
+  <div class="container">
+    <div class="intro">
+      <div class="text">
+        <h1>{firstName}<span class="surname">{lastName}</span></h1>
+        <p class="role">{t('hero.role')}</p>
+        <p class="tagline">{t('hero.tagline')}</p>
+        <div class="meta">
+          <span class="location muted">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M20 10c0 6-8 12-8 12s-8-6-8-12a8 8 0 0 1 16 0Z"></path>
+              <circle cx="12" cy="10" r="3"></circle>
+            </svg>
+            {t('hero.location')}
+          </span>
+          <SocialLinks />
+        </div>
+      </div>
+      <div class="portrait-wrap">
+        <span class="deck deck-back" aria-hidden="true"></span>
+        <span class="deck deck-front" aria-hidden="true"></span>
+        <Image class="portrait" src={portrait} alt={profile.name} width={280} height={280} densities={[1, 2]} loading="eager" />
       </div>
     </div>
-    <div class="portrait-wrap">
-      <Image class="portrait" src={portrait} alt={profile.name} width={280} height={280} densities={[1, 2]} loading="eager" />
-    </div>
-  </div>
 
-  <FocusAreas {lang} />
+    <FocusAreas {lang} />
+  </div>
 </section>
 
 <style>
   .hero {
     padding-top: 6rem;
     padding-bottom: 1.5rem;
+  }
+
+  /* Staggered entrance on load. `backwards` instead of `both`, so hover
+     transforms still apply once the entrance is over. */
+  h1,
+  .role,
+  .tagline,
+  .meta,
+  .portrait-wrap {
+    animation: rise-in 0.9s var(--ease-out) backwards;
+  }
+
+  .role {
+    animation-delay: 0.08s;
+  }
+
+  .tagline {
+    animation-delay: 0.16s;
+  }
+
+  .meta {
+    animation-delay: 0.24s;
+  }
+
+  .portrait-wrap {
+    animation-delay: 0.12s;
   }
 
   .intro {
@@ -57,20 +91,27 @@ const t = useTranslations(lang);
     flex: 1;
   }
 
-  .greeting {
-    color: var(--accent);
-    font-weight: 600;
-    margin: 0 0 0.5rem;
+  h1 {
+    font-size: clamp(2.7rem, 7vw, 4.4rem);
+    font-weight: 800;
+    line-height: 1.02;
+    letter-spacing: -0.035em;
+    margin-bottom: 0.9rem;
   }
 
-  h1 {
-    font-size: clamp(2.4rem, 6vw, 3.6rem);
-    margin-bottom: 0.35rem;
+  .surname {
+    background: linear-gradient(100deg, var(--accent), var(--accent-2));
+    -webkit-background-clip: text;
+    background-clip: text;
+    color: transparent;
+    /* Keeps the descender-free glyphs from being clipped by background-clip. */
+    padding-bottom: 0.06em;
   }
 
   .role {
-    font-size: 1.15rem;
-    font-weight: 600;
+    font-family: var(--display);
+    font-size: 1.1rem;
+    font-weight: 500;
     color: var(--text-muted);
     margin: 0 0 1.25rem;
   }
@@ -100,6 +141,65 @@ const t = useTranslations(lang);
     flex-shrink: 0;
   }
 
+  /* Two cards behind the portrait, dealt out on load and fanned further
+     on hover - borrowed from a phone-mockup fan. */
+  .deck {
+    position: absolute;
+    inset: 0;
+    border-radius: 28px;
+    border: 1px solid color-mix(in srgb, var(--accent) 35%, var(--border));
+    background:
+      radial-gradient(circle at 1px 1px, color-mix(in srgb, var(--accent) 35%, transparent) 1px, transparent 0) 0 0 / 14px 14px,
+      linear-gradient(135deg, var(--accent-soft), transparent 70%),
+      var(--bg-card);
+    transition: transform 0.6s var(--ease-out), opacity 0.6s var(--ease-out);
+    animation: 0.9s var(--ease-out) 0.55s backwards;
+  }
+
+  .deck-back {
+    border-color: color-mix(in srgb, var(--accent-2) 40%, var(--border));
+    opacity: 0.55;
+    transform: rotate(-7deg) translate(-12px, 6px);
+    animation-name: deal-back;
+  }
+
+  .deck-front {
+    opacity: 0.75;
+    transform: rotate(5deg) translate(12px, 4px);
+    animation-name: deal-front;
+  }
+
+  @keyframes deal-back {
+    from {
+      opacity: 0;
+      transform: none;
+    }
+  }
+
+  @keyframes deal-front {
+    from {
+      opacity: 0;
+      transform: none;
+    }
+  }
+
+  /* Hover only: a tap on a phone would push the cards past the screen edge. */
+  @media (hover: hover) {
+    .portrait-wrap:hover .deck-back {
+      opacity: 0.8;
+      transform: rotate(-12deg) translate(-30px, 10px);
+    }
+
+    .portrait-wrap:hover .deck-front {
+      opacity: 0.95;
+      transform: rotate(10deg) translate(30px, 6px);
+    }
+
+    .portrait-wrap:hover .portrait {
+      transform: translateY(-6px);
+    }
+  }
+
   /* A hint of depth behind the portrait - wide and faint, not a halo. */
   .portrait-wrap::before {
     content: '';
@@ -113,12 +213,15 @@ const t = useTranslations(lang);
 
   .portrait {
     position: relative;
+    z-index: 1;
     width: clamp(180px, 22vw, 280px);
     height: auto;
     border-radius: 28px;
     border: 1px solid color-mix(in srgb, var(--accent) 35%, var(--border));
     box-shadow: var(--shadow);
+    transition: transform 0.6s var(--ease-out);
   }
+
 
   @media (max-width: 720px) {
     .hero {
@@ -131,9 +234,13 @@ const t = useTranslations(lang);
       gap: 2rem;
     }
 
+    .portrait,
+    .deck {
+      border-radius: 22px;
+    }
+
     .portrait {
       width: 160px;
-      border-radius: 22px;
     }
   }
 </style>
