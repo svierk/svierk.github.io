@@ -1,16 +1,16 @@
 name: Deploy to GitHub Pages
 
 # Builds the Astro site and publishes it to GitHub Pages. Runs on every push to
-# `main` plus a weekly schedule, so the content that is pulled at build time
+# `main` plus a daily schedule, so the content that is pulled at build time
 # stays current without a commit.
 
 on:
   push:
     branches: [main]
   schedule:
-    # Weekly rebuild (Mondays 06:00 UTC) to pull fresh Medium articles
-    # and keep the upcoming/past split of talks current.
-    - cron: '0 6 * * 1'
+    # Daily rebuild (06:00 UTC) to pull fresh Medium articles and repository
+    # figures, and keep the upcoming/past split of talks current.
+    - cron: '0 6 * * *'
   workflow_dispatch:
 
 # No permissions by default; each job below grants only what it needs.

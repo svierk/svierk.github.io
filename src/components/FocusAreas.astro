@@ -54,7 +54,8 @@ const icons: Record<string, string> = {
     border: 1px solid var(--border);
     border-radius: 14px;
     padding: 1rem 1.15rem;
-    background: var(--bg-card);
+    background: var(--surface);
+    box-shadow: var(--surface-edge);
     transition:
       border-color 0.2s ease,
       box-shadow 0.25s ease;
@@ -62,7 +63,9 @@ const icons: Record<string, string> = {
 
   .area:hover {
     border-color: color-mix(in srgb, var(--accent) 45%, var(--border));
-    box-shadow: 0 4px 24px var(--accent-glow);
+    box-shadow:
+      var(--surface-edge),
+      0 4px 24px var(--accent-glow);
   }
 
   /* Gradient bar that draws itself along the top edge on hover. */

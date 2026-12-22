@@ -25,10 +25,11 @@ export function formatDate(date: Date, lang: Lang, options?: Intl.DateTimeFormat
   });
 }
 
-/** "2 months ago" / "vor 2 Monaten", for the repository freshness label. */
+/** "today", "2 months ago" / "heute", "vor 2 Monaten", for the repository freshness label. */
 export function formatRelative(date: Date, lang: Lang): string {
-  const format = new Intl.RelativeTimeFormat(ui[lang]['date.locale'], { numeric: 'always' });
   const days = Math.round((date.getTime() - Date.now()) / 86_400_000);
+  // 'auto' words day zero as "today" instead of "0 days ago".
+  const format = new Intl.RelativeTimeFormat(ui[lang]['date.locale'], { numeric: days === 0 ? 'auto' : 'always' });
 
   if (Math.abs(days) < 31) return format.format(days, 'day');
   if (Math.abs(days) < 365) return format.format(Math.round(days / 30), 'month');

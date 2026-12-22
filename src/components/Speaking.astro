@@ -16,7 +16,7 @@ const t = useTranslations(lang);
 /** How many events are visible before "show more" is pressed. */
 const PAGE_SIZE = 4;
 
-// The upcoming/past split is evaluated at build time; the weekly scheduled
+// The upcoming/past split is evaluated at build time; the daily scheduled
 // rebuild keeps it (and the article list) fresh without manual updates.
 const today = new Date().toISOString().slice(0, 10);
 const sortedTalks = [...talks].sort((a, b) => b.date.localeCompare(a.date));
@@ -34,7 +34,11 @@ const hiddenCount = Math.max(sortedTalks.length - PAGE_SIZE, 0);
 ---
 
 <div class="speaking" data-speaking data-page-size={PAGE_SIZE}>
-  <div class="globe-col" data-reveal="scale">
+  <div class="horizon" data-reveal>
+    <Globe {cities} {lang} />
+  </div>
+
+  <div class="controls">
     <dl class="stats">
       <div class="stat">
         <dt>{t('speaking.statEvents')}</dt>
@@ -49,8 +53,6 @@ const hiddenCount = Math.max(sortedTalks.length - PAGE_SIZE, 0);
         <dd data-stat="sessions">{stats.sessions}</dd>
       </div>
     </dl>
-
-    <Globe {cities} {lang} />
 
     <div class="filters" role="group" aria-label={t('speaking.filterLabel')}>
       {
@@ -226,6 +228,8 @@ const hiddenCount = Math.max(sortedTalks.length - PAGE_SIZE, 0);
       filter = next;
       visible = PAGE_SIZE;
       render();
+      // An answer to a click is there at once, not when it scrolls into view.
+      for (const item of items) item.classList.add('is-revealed');
     };
 
     for (const chip of chips) {
@@ -246,11 +250,9 @@ const hiddenCount = Math.max(sortedTalks.length - PAGE_SIZE, 0);
       placeChip.dataset.filter = key;
       const marker = globe.querySelector<HTMLElement>(`.marker[data-place="${id}"]`);
       placeLabel.textContent = `${marker?.dataset.flag ?? ''} ${marker?.dataset.city ?? ''}`.trim();
+      // No scrolling here: the camera flies to the city, and that flight is the
+      // feedback. The counters right under the globe show the filter took.
       setFilter(key);
-      // On narrow screens the globe fills the viewport - bring the result into view.
-      if (list.getBoundingClientRect().top > window.innerHeight * 0.75) {
-        list.scrollIntoView({ behavior: 'smooth', block: 'start' });
-      }
     });
 
     for (const item of items) {
@@ -277,20 +279,42 @@ const hiddenCount = Math.max(sortedTalks.length - PAGE_SIZE, 0);
 </script>
 
 <style>
-  .speaking {
-    display: grid;
-    grid-template-columns: minmax(0, 0.75fr) minmax(0, 1.25fr);
-    gap: 2.25rem;
-    align-items: start;
+  /* Full bleed: the planet spans the window, whatever the container width.
+     Its sky starts behind the section heading, so the horizon rises out of
+     the hero rather than sitting in a box below it. */
+  .horizon {
+    position: relative;
+    z-index: 0;
+    width: 100vw;
+    margin-left: calc(50% - 50vw);
+    margin-top: -5.5rem;
   }
 
-  .globe-col {
-    position: sticky;
-    /* Clears the sticky header. */
-    top: 5rem;
+  /* The heading stays readable above the sky it shares with the globe. */
+  :global(#speaking .section-head) {
+    position: relative;
+    z-index: 1;
+    pointer-events: none;
+  }
+
+  :global(#speaking .section-head *) {
+    pointer-events: auto;
+  }
+
+  /* Counters and filters sit on the planet where it fades into the page. */
+  .controls {
+    position: relative;
+    z-index: 2;
     display: flex;
-    flex-direction: column;
-    gap: 1.1rem;
+    flex-wrap: wrap;
+    align-items: flex-end;
+    justify-content: space-between;
+    gap: 1rem 2rem;
+    margin-top: -7.5rem;
+  }
+
+  .list-col {
+    margin-top: 2.25rem;
   }
 
   .stats {
@@ -298,6 +322,7 @@ const hiddenCount = Math.max(sortedTalks.length - PAGE_SIZE, 0);
     /* minmax(0, …) - otherwise a long label stretches the track past the page. */
     grid-template-columns: repeat(3, minmax(0, 1fr));
     gap: 0.6rem;
+    min-width: min(100%, 21rem);
     margin: 0;
   }
 
@@ -308,7 +333,9 @@ const hiddenCount = Math.max(sortedTalks.length - PAGE_SIZE, 0);
     border: 1px solid var(--border);
     border-radius: 14px;
     padding: 0.7rem 0.85rem;
-    background: var(--bg-card);
+    background: var(--surface-clear);
+    box-shadow: var(--surface-edge);
+    backdrop-filter: blur(10px);
   }
 
   .stat dd {
@@ -335,11 +362,13 @@ const hiddenCount = Math.max(sortedTalks.length - PAGE_SIZE, 0);
     color: var(--text-muted);
   }
 
+  /* Takes the rest of the row, so an extra city chip wraps inside it instead of
+     pushing all filters - and the list below - down a line. */
   .filters {
+    flex: 1 1 24rem;
     display: flex;
     flex-wrap: wrap;
-    /* Centred under the globe, in line with the counters and the hint above. */
-    justify-content: center;
+    justify-content: flex-end;
     gap: 0.5rem;
   }
 
@@ -351,7 +380,7 @@ const hiddenCount = Math.max(sortedTalks.length - PAGE_SIZE, 0);
     font-size: 0.82rem;
     font-weight: 600;
     color: var(--text-muted);
-    background: transparent;
+    background: var(--surface-clear);
     border: 1px solid var(--border);
     border-radius: 999px;
     padding: 0.28rem 0.85rem;
@@ -472,18 +501,20 @@ const hiddenCount = Math.max(sortedTalks.length - PAGE_SIZE, 0);
     opacity: 0.8;
   }
 
-  @media (max-width: 900px) {
-    .speaking {
-      grid-template-columns: minmax(0, 1fr);
-      gap: 1.75rem;
+  @media (max-width: 720px) {
+    .horizon {
+      margin-top: -3.5rem;
     }
 
-    .globe-col {
-      position: static;
-      /* Keeps the globe from dominating the page on a tablet. */
-      max-width: 26rem;
-      margin-inline: auto;
-      width: 100%;
+    .controls {
+      flex-direction: column;
+      align-items: stretch;
+      margin-top: -6rem;
+    }
+
+    .filters {
+      flex: none;
+      justify-content: flex-start;
     }
   }
 

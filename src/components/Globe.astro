@@ -1,4 +1,5 @@
 ---
+import { landmarks } from '../data/landmarks';
 import type { Lang } from '../i18n/ui';
 import { useTranslations } from '../i18n/utils';
 import type { GlobeCity } from '../lib/speaking';
@@ -15,11 +16,35 @@ const t = useTranslations(lang);
 <speaking-globe>
   <div class="stage">
     <canvas role="img" aria-label={t('speaking.mapLabel')}></canvas>
+
+    <div class="holos" aria-hidden="true">
+      {
+        cities.map((city) => {
+          const mark = landmarks[city.id];
+          return (
+            <div
+              class:list={['holo', { generic: !mark }]}
+              data-place={city.id}
+              data-w={mark?.width ?? 22}
+              data-h={mark?.height ?? 46}
+              style={mark ? `width:${mark.width}px;height:${mark.height}px` : undefined}
+            >
+              <div class="holo-body">
+                <span class="cone" />
+                {mark && <svg viewBox={mark.viewBox} set:html={mark.svg} />}
+                <span class="pad" />
+              </div>
+            </div>
+          );
+        })
+      }
+    </div>
+
     {
       cities.map((city) => (
         <button
           type="button"
-          class="marker"
+          class:list={['marker', { upcoming: city.upcoming }]}
           data-place={city.id}
           data-city={city.city}
           data-flag={city.flag}
@@ -50,8 +75,24 @@ const t = useTranslations(lang);
         </button>
       ))
     }
+
+    {
+      /* Mouse and touch shortcut to cities beyond the horizon. Keyboard users
+         reach them through the markers, which fly the camera there on focus. */
+      cities.map((city) => (
+        <button type="button" class="edge" data-place={city.id} tabindex="-1" aria-hidden="true" hidden>
+          <svg class="edge-arrow" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round">
+            <path d="m15 18-6-6 6-6" />
+          </svg>
+          <span class="edge-flag">{city.flag}</span>
+          {city.city}
+          <span class="edge-more" />
+        </button>
+      ))
+    }
+
+    <p class="hint muted">{t('speaking.globeHint')}</p>
   </div>
-  <p class="hint muted">{t('speaking.globeHint')}</p>
 </speaking-globe>
 
 <noscript>
@@ -66,14 +107,60 @@ const t = useTranslations(lang);
 <script>
   import { landRows, latStart, latStep } from '../data/globeLand';
 
+  type Vec = [number, number, number];
+
   const B64 = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
+  const RAD = Math.PI / 180;
+
+  // ── Camera tuning ──
+  // The camera floats above the planet and looks north towards the horizon,
+  // like a view out of an orbiting spacecraft. All lengths in planet radii.
+
+  /** Stage width (CSS px) below which the phone framing applies. */
+  const NARROW = 640;
+  /** Height of the camera above the surface. */
+  const ALTITUDE = 0.6;
+  /**
+   * Vertical field of view, widened on narrow screens to keep MIN_HFOV. A fairly
+   * long lens: it spreads Europe's cities out, so their landmarks have room.
+   * Phones get a longer one still, so Europe fills their width.
+   */
+  const VFOV = 32;
+  const MIN_HFOV = 60;
+  const MIN_HFOV_NARROW = 34;
+  /** Where the horizon sits, as a fraction of the stage height from the top. */
+  const HORIZON = 0.24;
+  /** Where a framed city sits, as a fraction of the stage height from the top. */
+  const FOCUS = 0.47;
+  /** Size of the landmarks relative to landmarks.ts, on a desktop and on a phone. */
+  const HOLO_SIZE = 0.96;
+  const HOLO_SIZE_NARROW = 0.725;
+  /** Cities within this many degrees of each other are framed together. */
+  const CLUSTER = 25;
+  /** Diameter of one land dot, relative to the grid spacing. */
+  const DOT = latStep * RAD * 0.4;
+  /** The idle sway: degrees of longitude either way, and the time for one swing. */
+  const SWAY_DEG = 3.5;
+  const SWAY_MS = 26000;
 
   /** Unit vector on the sphere, z pointing north. */
-  function vec(lng: number, lat: number): [number, number, number] {
-    const l = (lng * Math.PI) / 180;
-    const p = (lat * Math.PI) / 180;
+  function vec(lng: number, lat: number): Vec {
+    const l = lng * RAD;
+    const p = lat * RAD;
     return [Math.cos(p) * Math.cos(l), Math.cos(p) * Math.sin(l), Math.sin(p)];
   }
+
+  const dot3 = (a: Vec, b: Vec) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+  const wrap = (deg: number) => ((((deg + 180) % 360) + 360) % 360) - 180;
+  const clamp = (value: number, min: number, max: number) => Math.min(max, Math.max(min, value));
+
+  /**
+   * A colour at zero opacity. Canvas gradients interpolate unpremultiplied, so
+   * fading to plain `transparent` (transparent black) leaves a grey fringe.
+   */
+  const clear = (color: string) => (/^#[0-9a-f]{6}$/i.test(color) ? `${color}00` : 'rgba(255, 255, 255, 0)');
+  /** The same at any opacity, 0..1. */
+  const fade = (color: string, alpha: number) => (/^#[0-9a-f]{6}$/i.test(color) ? color + Math.round(alpha * 255).toString(16).padStart(2, '0') : clear(color));
 
   /** Expands the packed bit mask back into a flat [x, y, z, x, y, z, …] buffer. */
   function decodeLand(): Float32Array {
@@ -98,44 +185,100 @@ const t = useTranslations(lang);
 
   interface City {
     el: HTMLButtonElement;
+    holo: HTMLDivElement | null;
+    holoBody: HTMLDivElement | null;
+    edge: HTMLButtonElement | null;
     id: string;
     lat: number;
     lng: number;
-    v: [number, number, number];
+    v: Vec;
     /** Marker radius in CSS pixels, used to keep neighbours from overlapping. */
     r: number;
+    /** Scale the hologram is currently laid out at. */
+    native: number;
+    /** Hologram size at the reference distance. */
+    hw: number;
+    hh: number;
     muted: boolean;
+    /** Hologram currently faded out to make room - kept until there is clearly room again. */
+    culled: boolean;
+    upcoming: boolean;
+    events: number;
     /** Scratch slots for the per-frame layout. */
     shown: boolean;
-    depth: number;
-    sx: number;
-    sy: number;
+    onScreen: boolean;
+    /** Side of the screen the city lies towards, for the edge chips. */
+    side: number;
+    /** Perspective scale relative to the focus point, and the view distance. */
+    scale: number;
+    z: number;
+    /** How squarely the surface faces the camera: 1 straight on, 0 at the horizon. */
+    facing: number;
     tx: number;
     ty: number;
     x: number;
     y: number;
   }
 
+  interface Flight {
+    t0: number;
+    ms: number;
+    l0: number;
+    l1: number;
+    p0: number;
+    p1: number;
+    /** Extra altitude at the middle of the flight - longer trips climb higher. */
+    climb: number;
+    /** Lands on the framing of the current filter, where the sway takes over. */
+    home: boolean;
+  }
+
   /**
-   * A dot globe rendered on a canvas, with the city markers kept as real HTML
-   * buttons on top so they stay focusable and keep their tooltips.
+   * The Speaking globe: the planet seen from orbit, with the horizon across the
+   * top of the stage, the cities as markers and their landmarks as holograms.
    *
-   * It spins on its own and stops while anything is going on - a drag, a
-   * pointer resting on it, or a filter being applied - then picks the rotation
-   * back up once things have been quiet for a moment.
+   * The land is drawn on a canvas; the markers stay real HTML buttons on top so
+   * they keep focus and tooltips. Left alone, the camera returns to the cities
+   * of the current filter and sways gently; a drag flies it anywhere, and
+   * picking a city beyond the horizon flies it there.
    */
   class SpeakingGlobe extends HTMLElement {
     private cities: City[] = [];
     private stage!: HTMLDivElement;
     private canvas!: HTMLCanvasElement;
     private ctx!: CanvasRenderingContext2D;
-    private size = 0;
     private dpr = 1;
+    private width = 0;
+    private height = 0;
+    private narrow = false;
 
-    /** Rotation: longitude brought to the centre, and the north/south tilt. */
-    private lambda = 14;
-    private phi = 22;
-    private anim: { t0: number; l0: number; l1: number; p0: number; p1: number } | null = null;
+    // Projection, refreshed on resize.
+    private focal = 1;
+    private cx = 0;
+    private cy = 0;
+    private horizonY = 0;
+    /** Degrees a framed city lies ahead (north) of the point under the camera. */
+    private lead = 15;
+    /** Pixels per radian of surface at the focus point. */
+    private pxPerRad = 1;
+
+    // Camera: the point straight below it, and what is added on top this frame.
+    private lng = 12;
+    private lat = 35;
+    private sway = 0;
+    /** Time spent swaying, in ms. Stands still during a pause, so the sway resumes where it stopped. */
+    private swayMs = 0;
+    private climb = 0;
+    private flight: Flight | null = null;
+    private atHome = false;
+
+    // Per-frame camera basis.
+    private n0: Vec = [1, 0, 0];
+    private east: Vec = [0, 1, 0];
+    private fwd: Vec = [0, 0, 1];
+    private up: Vec = [0, 0, 1];
+    private dist = 1 + ALTITUDE;
+
     private drag: {
       id: number;
       x: number;
@@ -146,18 +289,18 @@ const t = useTranslations(lang);
       lastX: number;
       lastT: number;
     } | null = null;
-    /** Spin left over from a flick, in degrees per millisecond. */
+    /** Drift left over from a flick, in degrees of longitude per millisecond. */
     private velocity = 0;
     /** Swallows the click that may follow a drag which started on a marker. */
     private dragEndedAt = 0;
 
+    /** A pointer resting on a marker holds the camera still for its tooltip. */
     private hovering = false;
-    /** Auto-rotation resumes once the clock passes this. */
+    /** The camera returns home once the clock passes this. */
     private idleAt = 0;
     private raf = 0;
-    /** Timer that restarts the loop once the interaction pause has run out. */
     private wake = 0;
-    private onScreen = true;
+    private onScreen = false;
     private last = 0;
 
     private selected: string | null = null;
@@ -167,7 +310,14 @@ const t = useTranslations(lang);
     private reduced = matchMedia('(prefers-reduced-motion: reduce)');
     /** Touch screens get roomier markers - see layoutMarkers. */
     private coarse = matchMedia('(pointer: coarse)');
-    private colors = { core: '#172234', shell: '#0b0e14', rim: '#333', dot: '#999', glow: '#0000', stick: '#4da3ff' };
+    private colors = {
+      seaTop: '#19294a',
+      seaBottom: '#0b0e14',
+      dot: '#9fb4d6',
+      rim: '#8ec5ff',
+      haze: '#4da3ff',
+      bloom: '#8b5cf6',
+    };
 
     connectedCallback() {
       const stage = this.querySelector<HTMLDivElement>('.stage');
@@ -181,21 +331,34 @@ const t = useTranslations(lang);
       land ??= decodeLand();
 
       this.cities = [...this.querySelectorAll<HTMLButtonElement>('.marker')].map((el) => {
+        const id = el.dataset.place!;
         const lat = Number(el.dataset.lat);
         const lng = Number(el.dataset.lng);
+        const holo = this.querySelector<HTMLDivElement>(`.holo[data-place="${id}"]`);
         el.hidden = false;
         return {
           el,
-          id: el.dataset.place!,
+          holo,
+          holoBody: holo?.querySelector<HTMLDivElement>('.holo-body') ?? null,
+          edge: this.querySelector<HTMLButtonElement>(`.edge[data-place="${id}"]`),
+          id,
           lat,
           lng,
           v: vec(lng, lat),
           r: el.getBoundingClientRect().width / 2 || 6,
+          hw: Number(holo?.dataset.w ?? 22),
+          hh: Number(holo?.dataset.h ?? 46),
+          native: 1,
           muted: false,
+          culled: false,
+          upcoming: el.dataset.upcoming === 'true',
+          events: Number(el.dataset.count) || 1,
           shown: false,
-          depth: 0,
-          sx: 0,
-          sy: 0,
+          onScreen: false,
+          side: 0,
+          scale: 1,
+          z: 1,
+          facing: 1,
           tx: 0,
           ty: 0,
           x: 0,
@@ -208,13 +371,19 @@ const t = useTranslations(lang);
       new MutationObserver(() => {
         this.readColors();
         this.kick();
-      }).observe(document.documentElement, {
-        attributes: true,
-        attributeFilter: ['data-theme'],
-      });
+      }).observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] });
 
       new ResizeObserver(() => this.resize()).observe(stage);
       this.resize();
+
+      // Start framed on the cities, without a flight.
+      const home = this.homeTarget();
+      if (home) {
+        this.lng = home.lng;
+        this.lat = home.lat;
+        this.atHome = true;
+      }
+
       this.bind();
 
       new IntersectionObserver((entries) => {
@@ -230,69 +399,179 @@ const t = useTranslations(lang);
       const styles = getComputedStyle(this);
       const read = (name: string) => styles.getPropertyValue(name).trim();
       this.colors = {
-        core: read('--globe-core'),
-        shell: read('--globe-shell'),
-        rim: read('--globe-rim'),
+        seaTop: read('--globe-sea-top'),
+        seaBottom: read('--globe-sea-bottom'),
         dot: read('--globe-dot'),
-        glow: read('--globe-glow'),
-        stick: read('--globe-stick'),
+        rim: read('--globe-rim'),
+        haze: read('--globe-haze'),
+        bloom: read('--globe-bloom'),
       };
     }
 
     private resize() {
       this.dpr = Math.min(2, window.devicePixelRatio || 1);
-      this.size = this.stage.clientWidth;
-      this.canvas.width = Math.round(this.size * this.dpr);
-      this.canvas.height = Math.round(this.size * this.dpr);
+      this.width = this.stage.clientWidth;
+      this.height = this.stage.clientHeight;
+      this.canvas.width = Math.round(this.width * this.dpr);
+      this.canvas.height = Math.round(this.height * this.dpr);
+
+      const fromV = this.height / 2 / Math.tan((VFOV / 2) * RAD);
+      this.narrow = this.width < NARROW;
+      const fromH = this.width / 2 / Math.tan(((this.narrow ? MIN_HFOV_NARROW : MIN_HFOV) / 2) * RAD);
+      this.focal = Math.min(fromV, fromH);
+      this.cx = this.width / 2;
+      this.cy = this.height / 2;
+      this.horizonY = this.height * HORIZON;
+      this.stage.style.setProperty('--horizon', `${this.horizonY}px`);
+      this.solveLead();
       this.kick();
     }
 
-    /** Rotates a unit vector into view space: [depth, right, up]. */
-    private rotate(v: readonly [number, number, number]): [number, number, number] {
-      const l = (this.lambda * Math.PI) / 180;
-      const p = (this.phi * Math.PI) / 180;
-      const x1 = v[0] * Math.cos(l) + v[1] * Math.sin(l);
-      const y1 = -v[0] * Math.sin(l) + v[1] * Math.cos(l);
-      return [x1 * Math.cos(p) + v[2] * Math.sin(p), y1, -x1 * Math.sin(p) + v[2] * Math.cos(p)];
+    // ── Camera ──
+
+    /** Builds the camera basis for this frame: position, forward, right and up. */
+    private orient() {
+      const d = 1 + ALTITUDE + this.climb;
+      const l = (this.lng + this.sway) * RAD;
+      const p = this.lat * RAD;
+      const n0: Vec = [Math.cos(p) * Math.cos(l), Math.cos(p) * Math.sin(l), Math.sin(p)];
+      const east: Vec = [-Math.sin(l), Math.cos(l), 0];
+      const north: Vec = [-Math.sin(p) * Math.cos(l), -Math.sin(p) * Math.sin(l), Math.cos(p)];
+      const pitch = this.pitch(d);
+      const c = Math.cos(pitch);
+      const s = Math.sin(pitch);
+
+      this.dist = d;
+      this.n0 = n0;
+      this.east = east;
+      this.fwd = [-c * n0[0] + s * north[0], -c * n0[1] + s * north[1], -c * n0[2] + s * north[2]];
+      this.up = [c * north[0] + s * n0[0], c * north[1] + s * n0[1], c * north[2] + s * n0[2]];
     }
 
-    /** Holds the auto-rotation for a while after an interaction. */
+    /** Tilt from straight down that puts the horizon at its line on screen. */
+    private pitch(d: number) {
+      return Math.asin(1 / d) - Math.atan((this.cy - this.horizonY) / this.focal);
+    }
+
+    /**
+     * How far north of the camera a city has to be to land on the focus line,
+     * found by bisection along the meridian ahead. Also gives the scale there,
+     * which the hologram sizes and the drag speed are measured against.
+     */
+    private solveLead() {
+      const d = 1 + ALTITUDE;
+      const pitch = this.pitch(d);
+      const c = Math.cos(pitch);
+      const s = Math.sin(pitch);
+      const target = this.height * FOCUS;
+      const screenY = (psi: number) => {
+        const a = Math.cos(psi) - d;
+        const b = Math.sin(psi);
+        const z = -a * c + b * s;
+        const y = a * s + b * c;
+        return { y: this.cy - (this.focal * y) / z, z };
+      };
+
+      let lo = 0;
+      let hi = Math.acos(1 / d) - 1e-4;
+      for (let i = 0; i < 40; i += 1) {
+        const mid = (lo + hi) / 2;
+        if (screenY(mid).y > target) lo = mid;
+        else hi = mid;
+      }
+
+      const psi = (lo + hi) / 2;
+      this.lead = psi / RAD;
+      this.pxPerRad = this.focal / screenY(psi).z;
+    }
+
+    /** Camera position that frames a city or a group's centre. */
+    private aim(lng: number, lat: number) {
+      return { lng, lat: clamp(lat - this.lead, -55, 62) };
+    }
+
+    /**
+     * Where the camera goes when left alone: the picked city, or the busiest
+     * group of the cities the filter shows. Framing every city at once would
+     * point it at the Atlantic, halfway between Europe and San Francisco.
+     */
+    private homeTarget() {
+      const picked = this.selected ? this.cities.find((city) => city.id === this.selected) : undefined;
+      if (picked) return this.aim(picked.lng, picked.lat);
+
+      const pool = this.cities.filter((city) => !city.muted);
+      if (pool.length === 0) return null;
+
+      const near = (a: City, b: City) => dot3(a.v, b.v) > Math.cos(CLUSTER * RAD);
+      let best = pool[0];
+      let bestScore = -1;
+      for (const city of pool) {
+        const score = pool.reduce((sum, other) => sum + (near(city, other) ? other.events : 0), 0);
+        if (score > bestScore) {
+          best = city;
+          bestScore = score;
+        }
+      }
+
+      const group = pool.filter((city) => near(best, city));
+      const sum = group.reduce<Vec>((acc, city) => [acc[0] + city.v[0], acc[1] + city.v[1], acc[2] + city.v[2]], [0, 0, 0]);
+      const length = Math.hypot(sum[0], sum[1], sum[2]) || 1;
+      const lng = Math.atan2(sum[1], sum[0]) / RAD;
+      const lat = Math.asin(sum[2] / length) / RAD;
+      return this.aim(lng, lat);
+    }
+
+    /** Folds the sway into the camera, so an interaction starts from what is on screen. */
+    private settle() {
+      this.lng = wrap(this.lng + this.sway);
+      this.sway = 0;
+      this.swayMs = 0;
+    }
+
+    /** Holds the camera where it is for a while after an interaction. */
     private nudge(ms: number) {
       // Never shorten a pause another interaction asked for.
       this.idleAt = Math.max(this.idleAt, performance.now() + ms);
       this.kick();
     }
 
-    /** Eases the rotation to a coordinate, taking the shorter way round. */
-    private spinTo(lng: number, lat: number, hold: number) {
-      const from = ((((this.lambda - lng) % 360) + 540) % 360) - 180 + lng;
-      this.lambda = from;
-      const target = { t0: performance.now(), l0: from, l1: lng, p0: this.phi, p1: Math.max(-30, Math.min(45, lat * 0.55)) };
+    /** Flies the camera to a position, taking the shorter way round. */
+    private flyTo(target: { lng: number; lat: number }, home: boolean) {
+      this.settle();
+      const l1 = this.lng + wrap(target.lng - this.lng);
+      const arc = Math.acos(clamp(dot3(vec(this.lng, this.lat), vec(target.lng, target.lat)), -1, 1));
 
-      if (this.reduced.matches) {
-        this.lambda = target.l1;
-        this.phi = target.p1;
-        this.anim = null;
-      } else {
-        this.anim = target;
+      if (this.reduced.matches || arc < 1e-4) {
+        this.lng = wrap(l1);
+        this.lat = target.lat;
+        this.flight = null;
+        this.atHome = home;
+        return this.kick();
       }
 
-      this.nudge(hold);
+      this.atHome = false;
+      this.flight = {
+        t0: performance.now(),
+        ms: 900 + arc * 900,
+        l0: this.lng,
+        l1,
+        p0: this.lat,
+        p1: target.lat,
+        climb: Math.min(0.55, arc * 0.45),
+        home,
+      };
+      this.kick();
     }
 
-    /** Average direction of the given cities, so a year filter frames them all. */
-    private spinToAll(ids: Set<string> | null, hold: number) {
-      const shown = this.cities.filter((city) => !ids || ids.has(city.id));
-      if (shown.length === 0) return;
+    private flyHome() {
+      const home = this.homeTarget();
+      if (home) this.flyTo(home, true);
+    }
 
-      const sum = shown.reduce((acc, city) => [acc[0] + city.v[0], acc[1] + city.v[1], acc[2] + city.v[2]], [0, 0, 0]);
-      const length = Math.hypot(sum[0], sum[1], sum[2]);
-      // Cities on opposite sides of the planet cancel out - keep the current view.
-      if (length < 1e-6) return;
-
-      const lng = (Math.atan2(sum[1], sum[0]) * 180) / Math.PI;
-      const lat = (Math.asin(sum[2] / length) * 180) / Math.PI;
-      this.spinTo(lng, lat, hold);
+    /** Flies to a city unless it is already in view. */
+    private reveal(city: City, hold: number) {
+      if (!city.onScreen) this.flyTo(this.aim(city.lng, city.lat), false);
+      this.nudge(hold);
     }
 
     // ── Public API, driven by the filters in Speaking.astro ──
@@ -300,13 +579,11 @@ const t = useTranslations(lang);
     /** Applies the current filter: which cities are on the globe, and which is picked. */
     update(visibleIds: string[] | null, selectedId: string | null) {
       const next = visibleIds === null ? null : new Set(visibleIds);
+      const sameSet = (a: Set<string> | null, b: Set<string> | null) =>
+        a === b || (a !== null && b !== null && a.size === b.size && [...a].every((id) => b.has(id)));
+
       const sameSelection = selectedId === this.selected;
-      const sameVisible =
-        (next === null && this.visible === null) ||
-        (next !== null &&
-          this.visible !== null &&
-          next.size === this.visible.size &&
-          [...next].every((id) => this.visible!.has(id)));
+      const sameVisible = sameSet(next, this.visible);
 
       this.visible = next;
       this.selected = selectedId;
@@ -317,13 +594,12 @@ const t = useTranslations(lang);
         city.el.tabIndex = city.muted ? -1 : 0;
         city.el.setAttribute('aria-hidden', String(city.muted));
         city.el.setAttribute('aria-pressed', String(city.id === selectedId));
+        city.holo?.classList.toggle('is-picked', city.id === selectedId);
       }
 
       if (sameSelection && sameVisible) return this.kick();
-
-      const picked = selectedId ? this.cities.find((city) => city.id === selectedId) : undefined;
-      if (picked) this.spinTo(picked.lng, picked.lat, 4000);
-      else this.spinToAll(next, 4000);
+      this.flyHome();
+      this.nudge(1500);
     }
 
     /** Lights up one city while its event card is hovered or focused. */
@@ -331,40 +607,33 @@ const t = useTranslations(lang);
       if (id === this.highlighted) return;
       this.highlighted = id;
 
-      for (const city of this.cities) city.el.classList.toggle('is-highlighted', city.id === id);
+      for (const city of this.cities) {
+        const on = city.id === id;
+        city.el.classList.toggle('is-highlighted', on);
+        city.holo?.classList.toggle('is-highlighted', on);
+      }
 
       const picked = id ? this.cities.find((city) => city.id === id) : undefined;
-      if (picked && !picked.muted) this.spinTo(picked.lng, picked.lat, 3000);
+      if (picked && !picked.muted) this.reveal(picked, 3000);
       else this.nudge(1200);
     }
 
     // ── Interaction ──
 
     private bind() {
-      this.stage.addEventListener('pointerenter', () => {
-        this.hovering = true;
-        this.kick();
-      });
-      this.stage.addEventListener('pointerleave', () => {
-        this.hovering = false;
-        this.nudge(1500);
-      });
-
       /** Movement (CSS px) after which a press counts as a drag, not a tap. */
       const DRAG_SLOP = 6;
 
-      // A drag may start anywhere, markers included - on a phone the markers'
-      // tap areas cover much of Europe, and refusing to spin there made the
-      // globe feel stuck. A press only becomes a drag once it moves, so a
-      // plain tap still reaches the marker underneath.
+      // A drag may start anywhere, markers included; it only becomes a drag
+      // once it moves, so a plain tap still reaches the marker underneath.
       this.stage.addEventListener('pointerdown', (event) => {
         if (event.pointerType === 'mouse' && event.button !== 0) return;
         this.drag = {
           id: event.pointerId,
           x: event.clientX,
           y: event.clientY,
-          l: this.lambda,
-          p: this.phi,
+          l: this.lng,
+          p: this.lat,
           moved: false,
           lastX: event.clientX,
           lastT: event.timeStamp,
@@ -376,26 +645,38 @@ const t = useTranslations(lang);
       this.stage.addEventListener('pointermove', (event) => {
         const drag = this.drag;
         if (!drag || event.pointerId !== drag.id) return;
-        const perPixel = 180 / (this.size * 0.9);
         const dx = event.clientX - drag.x;
         const dy = event.clientY - drag.y;
 
         if (!drag.moved) {
           if (Math.abs(dx) + Math.abs(dy) < DRAG_SLOP) return;
+          // A finger moving mostly up or down is scrolling the page - leave the camera alone.
+          if (event.pointerType === 'touch' && Math.abs(dy) > Math.abs(dx)) {
+            this.drag = null;
+            return;
+          }
           drag.moved = true;
-          this.anim = null;
+          this.flight = null;
+          this.climb = 0;
+          this.atHome = false;
+          this.settle();
+          drag.l = this.lng;
+          drag.p = this.lat;
           this.stage.classList.add('is-dragging');
           // Captured only now: capturing on press would steal the click from a marker.
           this.stage.setPointerCapture(event.pointerId);
         }
 
-        this.lambda = drag.l - dx * perPixel;
-        this.phi = Math.max(-60, Math.min(60, drag.p + dy * perPixel));
+        // The ground follows the pointer: degrees per pixel at the focus line.
+        const perPixel = 1 / this.pxPerRad / RAD;
+        const lngPerPixel = perPixel / Math.max(0.3, Math.cos((this.lat + this.lead) * RAD));
+        this.lng = drag.l - dx * lngPerPixel;
+        this.lat = clamp(drag.p + dy * perPixel * 1.6, -55, 62);
 
         // Smoothed horizontal speed, handed over to the flick on release.
         const dt = event.timeStamp - drag.lastT;
         if (dt > 0) {
-          const speed = (-(event.clientX - drag.lastX) * perPixel) / dt;
+          const speed = (-(event.clientX - drag.lastX) * lngPerPixel) / dt;
           this.velocity = this.velocity * 0.3 + speed * 0.7;
         }
         drag.lastX = event.clientX;
@@ -412,22 +693,29 @@ const t = useTranslations(lang);
         this.dragEndedAt = performance.now();
         // Holding still before letting go means no flick.
         const resting = event.timeStamp - drag.lastT > 80;
-        this.velocity = flick && !resting && !this.reduced.matches ? Math.max(-0.5, Math.min(0.5, this.velocity)) : 0;
-        this.nudge(2500);
+        this.velocity = flick && !resting && !this.reduced.matches ? clamp(this.velocity, -0.12, 0.12) : 0;
+        this.nudge(7000);
       };
       this.stage.addEventListener('pointerup', (event) => release(event, true));
       // The browser took over, typically for a vertical page scroll.
       this.stage.addEventListener('pointercancel', (event) => release(event, false));
 
+      const select = (city: City) => {
+        if (performance.now() - this.dragEndedAt < 350) return;
+        this.dispatchEvent(new CustomEvent('place-select', { detail: city.id, bubbles: true }));
+      };
+
       for (const city of this.cities) {
-        city.el.addEventListener('click', () => {
-          if (performance.now() - this.dragEndedAt < 350) return;
-          this.dispatchEvent(new CustomEvent('place-select', { detail: city.id, bubbles: true }));
+        city.el.addEventListener('click', () => select(city));
+        city.edge?.addEventListener('click', () => select(city));
+        city.el.addEventListener('pointerenter', () => {
+          this.hovering = true;
         });
-        city.el.addEventListener('pointerenter', () => this.nudge(2500));
-        city.el.addEventListener('focus', () => {
-          this.spinTo(city.lng, city.lat, 4000);
+        city.el.addEventListener('pointerleave', () => {
+          this.hovering = false;
+          this.nudge(1500);
         });
+        city.el.addEventListener('focus', () => this.reveal(city, 4000));
       }
 
       this.reduced.addEventListener('change', () => this.kick());
@@ -439,204 +727,465 @@ const t = useTranslations(lang);
       if (!this.raf) this.raf = requestAnimationFrame((t) => this.frame(t));
     }
 
+    private idle(now: number) {
+      return !this.drag && !this.hovering && now > this.idleAt;
+    }
+
     private frame(now: number) {
       this.raf = 0;
       const dt = this.last ? Math.min(64, now - this.last) : 16;
       this.last = now;
       clearTimeout(this.wake);
 
-      if (this.anim) {
-        const k = Math.min(1, (now - this.anim.t0) / 900);
+      if (this.flight) {
+        const f = this.flight;
+        const k = Math.min(1, (now - f.t0) / f.ms);
         const ease = k < 0.5 ? 4 * k * k * k : 1 - Math.pow(-2 * k + 2, 3) / 2;
-        this.lambda = this.anim.l0 + (this.anim.l1 - this.anim.l0) * ease;
-        this.phi = this.anim.p0 + (this.anim.p1 - this.anim.p0) * ease;
-        if (k >= 1) this.anim = null;
-      } else if (!this.drag && Math.abs(this.velocity) > 0.002) {
+        this.lng = f.l0 + (f.l1 - f.l0) * ease;
+        this.lat = f.p0 + (f.p1 - f.p0) * ease;
+        this.climb = f.climb * Math.sin(Math.PI * ease);
+        if (k >= 1) {
+          this.flight = null;
+          this.climb = 0;
+          this.lng = wrap(this.lng);
+          this.atHome = f.home;
+        }
+      } else if (!this.drag && Math.abs(this.velocity) > 0.0005) {
         // Coasting after a flick, slowing down smoothly.
-        this.lambda += this.velocity * dt;
-        this.velocity *= Math.exp(-dt / 300);
-      } else if (this.spinning(now)) {
+        this.lng = wrap(this.lng + this.velocity * dt);
+        this.velocity *= Math.exp(-dt / 350);
+      } else if (this.idle(now)) {
         this.velocity = 0;
-        // ~3 degrees a second, framerate independent.
-        this.lambda -= 0.003 * dt;
+        if (!this.atHome) this.flyHome();
+        else if (!this.reduced.matches) {
+          this.swayMs += dt;
+          this.sway = SWAY_DEG * Math.sin((this.swayMs / SWAY_MS) * Math.PI * 2);
+        }
       }
 
-      this.lambda = ((((this.lambda % 360) + 540) % 360) - 180);
-      this.draw();
+      this.draw(now);
 
       if (!this.onScreen || document.hidden) return;
 
-      if (this.anim || this.drag || Math.abs(this.velocity) > 0.002 || this.spinning(now)) {
-        this.kick();
-        return;
+      const moving = this.flight || this.drag || Math.abs(this.velocity) > 0.0005;
+      // The sway keeps the loop going, unless motion is reduced.
+      if (moving || !this.reduced.matches) {
+        if (moving || this.idle(now) || this.hovering) {
+          this.kick();
+          return;
+        }
       }
 
-      // Nothing to animate right now. If the only thing holding the globe still
-      // is the interaction pause, set an alarm - otherwise the loop would stop
-      // for good and the globe would never pick its rotation back up.
-      if (!this.drag && !this.hovering && !this.reduced.matches && this.idleAt > now) {
-        clearTimeout(this.wake);
-        this.wake = window.setTimeout(() => this.kick(), this.idleAt - now + 32);
-      }
+      // Waiting out an interaction pause: set an alarm instead of spinning the loop.
+      if (this.idleAt > now) this.wake = window.setTimeout(() => this.kick(), this.idleAt - now + 32);
+      else if (this.reduced.matches && !this.atHome && !this.drag) this.kick();
     }
 
-    private spinning(now: number) {
-      return !this.drag && !this.hovering && !this.reduced.matches && now > this.idleAt;
-    }
-
-    private draw() {
-      const { ctx, size, dpr } = this;
-      const radius = size * 0.44;
-      const cx = size / 2;
-      const cy = size / 2;
+    private draw(now: number) {
+      const { ctx, dpr, width: w, height: h } = this;
+      this.orient();
 
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-      ctx.clearRect(0, 0, size, size);
+      ctx.clearRect(0, 0, w, h);
 
-      const glow = ctx.createRadialGradient(cx, cy, radius * 0.92, cx, cy, radius * 1.2);
-      glow.addColorStop(0, this.colors.glow);
-      glow.addColorStop(1, 'transparent');
-      ctx.fillStyle = glow;
-      ctx.beginPath();
-      ctx.arc(cx, cy, radius * 1.2, 0, Math.PI * 2);
-      ctx.fill();
+      const horizon = this.horizonPath();
+      this.drawSky(horizon, now);
+      this.drawLand();
+      this.drawRim(horizon);
+      this.layoutCities();
+    }
 
-      const body = ctx.createRadialGradient(cx - radius * 0.35, cy - radius * 0.4, radius * 0.1, cx, cy, radius);
-      body.addColorStop(0, this.colors.core);
-      body.addColorStop(1, this.colors.shell);
-      ctx.fillStyle = body;
-      ctx.beginPath();
-      ctx.arc(cx, cy, radius, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.strokeStyle = this.colors.rim;
-      ctx.lineWidth = 1;
-      ctx.stroke();
+    /** The visible half of the horizon circle, and the planet below it. */
+    private horizonPath() {
+      const d = this.dist;
+      const ring = Math.sqrt(1 - 1 / (d * d));
+      const { n0, east } = this;
 
-      const l = (this.lambda * Math.PI) / 180;
-      const p = (this.phi * Math.PI) / 180;
-      const cl = Math.cos(l);
-      const sl = Math.sin(l);
-      const cp = Math.cos(p);
-      const sp = Math.sin(p);
+      // North at the camera, rebuilt from the basis: up and forward span it with n0.
+      const pitch = this.pitch(d);
+      const c = Math.cos(pitch);
+      const s = Math.sin(pitch);
+      const nth: Vec = [
+        c * this.up[0] + s * this.fwd[0],
+        c * this.up[1] + s * this.fwd[1],
+        c * this.up[2] + s * this.fwd[2],
+      ];
 
+      const curve = new Path2D();
+      const body = new Path2D();
+      const steps = 96;
+      let first = true;
+
+      for (let i = 0; i <= steps; i += 1) {
+        const a = (i / steps) * Math.PI;
+        const ca = Math.cos(a);
+        const sa = Math.sin(a);
+        const p: Vec = [
+          n0[0] / d + ring * (ca * east[0] + sa * nth[0]),
+          n0[1] / d + ring * (ca * east[1] + sa * nth[1]),
+          n0[2] / d + ring * (ca * east[2] + sa * nth[2]),
+        ];
+        const pt = this.project(p);
+        if (!pt) continue;
+        const x = clamp(pt[0], -4 * this.width, 5 * this.width);
+        const y = clamp(pt[1], -4 * this.height, 5 * this.height);
+        if (first) {
+          curve.moveTo(x, y);
+          body.moveTo(x, y);
+          first = false;
+        } else {
+          curve.lineTo(x, y);
+          body.lineTo(x, y);
+        }
+      }
+
+      body.lineTo(-4 * this.width, 5 * this.height);
+      body.lineTo(5 * this.width, 5 * this.height);
+      body.closePath();
+      return { curve, body };
+    }
+
+    /** Screen position of a point in space, or null when it is behind the camera. */
+    private project(p: Vec): [number, number, number] | null {
+      const d = this.dist;
+      const q: Vec = [p[0] - this.n0[0] * d, p[1] - this.n0[1] * d, p[2] - this.n0[2] * d];
+      const z = dot3(q, this.fwd);
+      if (z <= 1e-3) return null;
+      return [this.cx + (this.focal * dot3(q, this.east)) / z, this.cy - (this.focal * dot3(q, this.up)) / z, z];
+    }
+
+    private drawSky(horizon: { curve: Path2D; body: Path2D }, now: number) {
+      const { ctx, colors, width: w, height: h } = this;
+      const hy = this.horizonY;
+
+      // Haze above the horizon: wide soft strokes, kept out of the planet.
+      ctx.save();
+      const sky = new Path2D();
+      sky.rect(-10, -10, w + 20, h + 20);
+      sky.addPath(horizon.body);
+      ctx.clip(sky, 'evenodd');
+      ctx.strokeStyle = colors.haze;
+      ctx.lineJoin = 'round';
+      // Many faint strokes add up to a gradient; a few strong ones showed as rings.
+      ctx.globalAlpha = 0.013;
+      for (let i = 1; i <= 14; i += 1) {
+        ctx.lineWidth = 160 * (i / 14) ** 1.6;
+        ctx.stroke(horizon.curve);
+      }
+
+      // A flattened bloom where the light rises, breathing slowly.
+      const breathe = this.reduced.matches ? 0.85 : 0.75 + 0.25 * Math.sin(now / 2600);
+      ctx.globalAlpha = 0.38 * breathe;
+      ctx.translate(w * 0.62, hy);
+      ctx.scale(1, 0.22);
+      // One light per colour, each fading out along a curve - a single gradient
+      // that ends in the last colour reads as a disc with an edge.
+      const lights: [string, number, number][] = [
+        [colors.bloom, 0.4, 0.9],
+        [colors.haze, 0.26, 0.8],
+        [colors.rim, 0.13, 0.7],
+      ];
+      const strength = ctx.globalAlpha;
+      for (const [color, reach, alpha] of lights) {
+        const light = ctx.createRadialGradient(0, 0, 0, 0, 0, w * reach);
+        for (let step = 0; step <= 8; step += 1) light.addColorStop(step / 8, fade(color, (1 - (step / 8) ** 2) ** 2.5));
+        ctx.globalAlpha = strength * alpha;
+        ctx.fillStyle = light;
+        ctx.fillRect(-w * reach, -w * reach, w * reach * 2, w * reach * 2);
+      }
+      ctx.restore();
+
+      // The planet itself: brighter at the horizon, fading into the page.
+      const sea = ctx.createLinearGradient(0, hy, 0, h);
+      sea.addColorStop(0, colors.seaTop);
+      sea.addColorStop(1, colors.seaBottom);
+      ctx.fillStyle = sea;
+      ctx.fill(horizon.body);
+    }
+
+    private drawRim(horizon: { curve: Path2D; body: Path2D }) {
+      const { ctx, colors, width: w } = this;
+
+      // Atmosphere seen from the inside, just below the horizon.
+      ctx.save();
+      ctx.clip(horizon.body);
+      ctx.strokeStyle = colors.haze;
+      ctx.globalAlpha = 0.022;
+      for (let i = 1; i <= 9; i += 1) {
+        ctx.lineWidth = i * 8;
+        ctx.stroke(horizon.curve);
+      }
+      ctx.restore();
+
+      // The thin bright edge, strongest where the bloom sits.
+      const edge = ctx.createLinearGradient(0, 0, w, 0);
+      edge.addColorStop(0, clear(colors.haze));
+      edge.addColorStop(0.3, colors.haze);
+      edge.addColorStop(0.62, colors.rim);
+      edge.addColorStop(0.9, colors.haze);
+      edge.addColorStop(1, clear(colors.haze));
+      ctx.strokeStyle = edge;
+      ctx.globalAlpha = 0.45;
+      ctx.lineWidth = 4;
+      ctx.stroke(horizon.curve);
+      ctx.globalAlpha = 1;
+      ctx.lineWidth = 1.3;
+      ctx.stroke(horizon.curve);
+    }
+
+    /**
+     * The land as a field of dots lying on the surface: squashed towards the
+     * horizon and fading into the atmosphere there. Dots are batched into a few
+     * opacity bands, so a frame costs a handful of fills.
+     */
+    private drawLand() {
+      const { ctx, focal, cx, cy, width: w, height: h } = this;
+      const d = this.dist;
+      const [nx, ny, nz] = this.n0;
+      const [ex, ey, ez] = this.east;
+      const [fx, fy, fz] = this.fwd;
+      const [ux, uy, uz] = this.up;
+      const px = nx * d;
+      const py = ny * d;
+      const pz = nz * d;
+      const limit = 1 / d + 0.004;
+      // Enough opacity steps that a dot moving between two of them while the
+      // camera sways does not visibly twinkle.
+      const BANDS = 24;
+      const bands = Array.from({ length: BANDS }, () => new Path2D());
       const dots = land!;
-      const d = Math.max(1.4, size / 300);
-      ctx.fillStyle = this.colors.dot;
 
       for (let i = 0; i < dots.length; i += 3) {
         const vx = dots[i];
         const vy = dots[i + 1];
         const vz = dots[i + 2];
-        const x1 = vx * cl + vy * sl;
-        const depth = x1 * cp + vz * sp;
-        if (depth <= 0.02) continue;
-        const right = -vx * sl + vy * cl;
-        const up = -x1 * sp + vz * cp;
-        ctx.globalAlpha = 0.2 + 0.75 * depth;
-        ctx.fillRect(cx + right * radius - d / 2, cy - up * radius - d / 2, d, d);
-      }
-      ctx.globalAlpha = 1;
+        const toward = vx * nx + vy * ny + vz * nz;
+        if (toward <= limit) continue;
 
-      this.layoutMarkers(cx, cy, radius);
+        const qx = vx - px;
+        const qy = vy - py;
+        const qz = vz - pz;
+        const z = qx * fx + qy * fy + qz * fz;
+        if (z <= 0.01) continue;
+        const sx = cx + (focal * (qx * ex + qy * ey + qz * ez)) / z;
+        if (sx < -12 || sx > w + 12) continue;
+        const sy = cy - (focal * (qx * ux + qy * uy + qz * uz)) / z;
+        if (sy > h + 12 || sy < 0) continue;
 
-      ctx.strokeStyle = this.colors.stick;
-      ctx.lineWidth = 1.2;
+        // Cosine between the surface normal and the line of sight.
+        const range = Math.sqrt(qx * qx + qy * qy + qz * qz);
+        const facing = (d * toward - 1) / range;
+        const size = (focal * DOT) / z;
+        const rx = size / 2;
+        const ry = Math.max(0.35, rx * facing);
+        const band = Math.min(BANDS - 1, Math.floor(Math.min(1, facing * 2.4) * BANDS));
+        const path = bands[band];
 
-      for (const city of this.cities) {
-        const style = city.el.style;
-
-        if (!city.shown) {
-          style.opacity = '0';
-          style.pointerEvents = 'none';
-          continue;
+        if (rx < 0.7) path.rect(sx - rx, sy - ry, rx * 2, ry * 2);
+        else {
+          path.moveTo(sx + rx, sy);
+          path.ellipse(sx, sy, rx, ry, 0, 0, Math.PI * 2);
         }
-
-        const fade = Math.min(1, city.depth * 2.5);
-        ctx.globalAlpha = fade * 0.8;
-        ctx.beginPath();
-        ctx.moveTo(city.sx, city.sy);
-        ctx.lineTo(city.x, city.y);
-        ctx.stroke();
-
-        style.opacity = String(fade);
-        style.pointerEvents = 'auto';
-        style.transform = `translate3d(${city.x.toFixed(1)}px, ${city.y.toFixed(1)}px, 0) translate(-50%, -50%)`;
-        style.zIndex = String(10 + Math.round(city.depth * 50));
-        // Keep the tooltip inside the stage as the marker travels.
-        city.el.classList.toggle('align-start', city.x < size * 0.28);
-        city.el.classList.toggle('align-end', city.x > size * 0.72);
       }
 
+      ctx.fillStyle = this.colors.dot;
+      for (let b = 0; b < BANDS; b += 1) {
+        ctx.globalAlpha = 0.14 + 0.8 * ((b + 0.5) / BANDS);
+        ctx.fill(bands[b]);
+      }
       ctx.globalAlpha = 1;
     }
 
     /**
-     * Projects the cities, lifts them a little off the surface and pushes
-     * overlapping ones apart in screen space. Berlin, Frankfurt and Wroclaw are
-     * a handful of pixels apart on a globe this size, so without this they
-     * merge into a single unclickable blob. The relaxation runs from the same
-     * inputs every frame, so the result stays steady while the globe turns.
+     * Places markers, holograms and edge chips. Markers that would overlap are
+     * pushed apart in screen space; holograms that would cover a more important
+     * one fade out (the picked city first, then the hovered, then the busiest).
      */
-    private layoutMarkers(cx: number, cy: number, radius: number) {
-      /** How far a marker floats above its city, in CSS pixels. */
-      const LIFT = 9;
-      /**
-       * Clear space between two marker edges. On touch screens it matches the
-       * two enlarged tap areas (9px each, see .marker::before), so that a tap
-       * on Berlin cannot land on Wroclaw's tap area lying on top of it.
-       */
+    private layoutCities() {
+      const { width: w, height: h } = this;
+      const d = this.dist;
+      const limit = 1 / d;
       const GAP = this.coarse.matches ? 18 : 4;
-
+      const reference = this.pxPerRad;
+      /** Holograms shrink on small screens, where Europe is only a few fingers wide. */
+      const size = this.narrow ? HOLO_SIZE_NARROW * Math.min(1, w / 360) : HOLO_SIZE * clamp(w / 1180, 0.66, 1);
       const shown: City[] = [];
 
       for (const city of this.cities) {
-        const [depth, right, up] = this.rotate(city.v);
-        city.depth = depth;
-        city.shown = depth > 0 && !city.muted;
-        if (!city.shown) continue;
+        const toward = dot3(city.v, this.n0);
+        const pt = toward > limit ? this.project(city.v) : null;
+        const q: Vec = [city.v[0] - this.n0[0] * d, city.v[1] - this.n0[1] * d, city.v[2] - this.n0[2] * d];
+        city.side = Math.sign(dot3(q, this.east)) || 1;
+        city.shown = false;
+        city.onScreen = false;
+        if (city.muted || !pt) continue;
 
-        city.sx = cx + right * radius;
-        city.sy = cy - up * radius;
-        // Float outwards from the centre of the disc, with a slight upward bias.
-        const lift = LIFT * depth;
-        city.tx = city.sx + right * lift * 0.6;
-        city.ty = city.sy - up * lift * 0.6 - lift * 0.4;
-        city.x = city.tx;
-        city.y = city.ty;
-        shown.push(city);
+        const range = Math.hypot(q[0], q[1], q[2]);
+        city.facing = clamp((d * toward - 1) / range, 0, 1);
+        city.z = pt[2];
+        city.scale = this.focal / pt[2] / reference;
+        city.tx = city.x = pt[0];
+        city.ty = city.y = pt[1];
+        city.onScreen = pt[0] > 8 && pt[0] < w - 8 && pt[1] > this.horizonY - 4 && pt[1] < h - 8;
+        city.shown = city.onScreen;
+        if (city.shown) shown.push(city);
       }
 
-      for (let pass = 0; pass < 20; pass += 1) {
+      // Push overlapping markers apart, with a weak spring back to their city.
+      for (let pass = 0; pass < 16; pass += 1) {
         for (let i = 0; i < shown.length; i += 1) {
           for (let j = i + 1; j < shown.length; j += 1) {
             const a = shown[i];
             const b = shown[j];
-            const minDistance = a.r + b.r + GAP;
+            const min = a.r + b.r + GAP;
             let dx = b.x - a.x;
             let dy = b.y - a.y;
-            let distance = Math.hypot(dx, dy);
-            if (distance >= minDistance) continue;
-
-            // Identical positions would divide by zero - break the tie.
-            if (distance === 0) {
+            let dist = Math.hypot(dx, dy);
+            if (dist >= min) continue;
+            if (dist === 0) {
               dx = 1;
               dy = -1;
-              distance = Math.SQRT2;
+              dist = Math.SQRT2;
             }
-
-            const push = ((minDistance - distance) / distance) * 0.25;
+            const push = ((min - dist) / dist) * 0.25;
             a.x -= dx * push;
             a.y -= dy * push;
             b.x += dx * push;
             b.y += dy * push;
           }
         }
-
-        // Weak spring back towards where the marker wants to sit.
         for (const city of shown) {
           city.x += (city.tx - city.x) * 0.05;
           city.y += (city.ty - city.y) * 0.05;
         }
+      }
+
+      // Holograms. Neighbours a few dozen pixels apart (Hamburg and Berlin)
+      // would stand inside each other, so they step aside, at most about half
+      // their width; the projector pad stays on the city and the beam leans
+      // over to the drawing. What still overlaps too much gives way to the
+      // more important one: the picked city, then the hovered, then the busiest.
+      const rank = (city: City) =>
+        (city.id === this.selected ? 1000 : 0) + (city.id === this.highlighted ? 500 : 0) + (city.holo?.classList.contains('generic') ? 0 : 100) + city.events;
+      const holos = shown
+        .filter((city) => city.holo)
+        .sort((a, b) => rank(b) - rank(a))
+        .map((city) => {
+          const k = clamp(city.scale, 0.45, 1.5) * size;
+          return { city, k, w: city.hw * k, h: city.hh * k, x: city.x };
+        });
+
+      for (let pass = 0; pass < 24; pass += 1) {
+        for (let i = 0; i < holos.length; i += 1) {
+          for (let j = i + 1; j < holos.length; j += 1) {
+            const a = holos[i];
+            const b = holos[j];
+            const rows = Math.min(a.city.y, b.city.y) - Math.max(a.city.y - a.h, b.city.y - b.h);
+            if (rows <= 0) continue;
+            const overlap = (a.w + b.w) / 2 + 6 - Math.abs(b.x - a.x);
+            if (overlap <= 0) continue;
+            const dir = b.x >= a.x ? 1 : -1;
+            // The more important hologram moves less.
+            a.x -= dir * overlap * 0.15;
+            b.x += dir * overlap * 0.35;
+          }
+        }
+        for (const holo of holos) {
+          holo.x += (holo.city.x - holo.x) * 0.04;
+          const reach = holo.w * (this.narrow ? 0.6 : 0.42);
+          holo.x = clamp(holo.x, holo.city.x - reach, holo.city.x + reach);
+        }
+      }
+
+      const placed: [number, number, number, number][] = [];
+      const allowed = this.narrow ? 0.15 : 0.38;
+
+      for (const holo of holos) {
+        const box: [number, number, number, number] = [holo.x - holo.w / 2, holo.city.y - holo.h, holo.x + holo.w / 2, holo.city.y];
+        // A plain beam is thin enough to stand in front of anything.
+        const generic = holo.city.holo!.classList.contains('generic');
+        // Two thresholds, so a hologram right at the limit does not blink on and
+        // off while the camera sways: it fades out past one, back in below the other.
+        const limit = holo.city.culled ? allowed * 0.7 : allowed;
+        const clash = !generic && placed.some((other) => {
+          const ix = Math.min(box[2], other[2]) - Math.max(box[0], other[0]);
+          const iy = Math.min(box[3], other[3]) - Math.max(box[1], other[1]);
+          if (ix <= 0 || iy <= 0) return false;
+          const area = Math.min((box[2] - box[0]) * (box[3] - box[1]), (other[2] - other[0]) * (other[3] - other[1]));
+          return (ix * iy) / area > limit;
+        });
+        if (clash !== holo.city.culled) {
+          holo.city.culled = clash;
+          holo.city.holoBody?.classList.toggle('is-culled', clash);
+        }
+        if (!clash && !generic) placed.push(box);
+        const el = holo.city.holo!;
+        // Laid out at the size it is shown at: the browser rasterises the drawing
+        // once and moves the picture around, so scaling it up would blur it. Small
+        // changes while the globe turns are left to the transform.
+        if (Math.abs(holo.k / holo.city.native - 1) > 0.05) {
+          holo.city.native = holo.k;
+          el.style.width = `${(holo.city.hw * holo.k).toFixed(1)}px`;
+          el.style.height = `${(holo.city.hh * holo.k).toFixed(1)}px`;
+        }
+        const scale = holo.k / holo.city.native;
+        el.dataset.k = String(scale);
+        el.dataset.x = String(holo.x);
+        // The pad's offset from the drawing, in the hologram's own (unscaled) pixels.
+        el.style.setProperty('--shift', `${((holo.city.x - holo.x) / scale).toFixed(1)}px`);
+      }
+
+      // Cities out of view get a chip at the screen edge - one per group, named
+      // after its busiest city, so a far-away Europe is one chip and not six.
+      const edgeSlots = { left: 0, right: 0 };
+      const leaders: { city: City; more: number }[] = [];
+      const away = this.cities.filter((city) => !city.muted && !city.onScreen).sort((a, b) => rank(b) - rank(a));
+      for (const city of away) {
+        const group = leaders.find((leader) => dot3(leader.city.v, city.v) > Math.cos(CLUSTER * RAD));
+        if (group) group.more += 1;
+        else leaders.push({ city, more: 0 });
+      }
+      const chips = new Map(leaders.map((leader) => [leader.city, leader.more]));
+
+      for (const city of this.cities) {
+        const style = city.el.style;
+        const holo = city.holo;
+
+        if (!city.shown) {
+          style.opacity = '0';
+          style.pointerEvents = 'none';
+          if (holo) holo.style.opacity = '0';
+        } else {
+          const fade = clamp(city.facing * 5, 0, 1);
+          style.opacity = String(fade);
+          style.pointerEvents = 'auto';
+          style.transform = `translate3d(${city.x.toFixed(1)}px, ${city.y.toFixed(1)}px, 0) translate(-50%, -50%)`;
+          style.zIndex = String(200 + Math.round(1000 / (1 + city.z)));
+          city.el.classList.toggle('align-start', city.x < w * 0.2);
+          city.el.classList.toggle('align-end', city.x > w * 0.8);
+          // Low on the stage the counters and filters follow - open upwards there.
+          city.el.classList.toggle('tip-up', city.y > (this.narrow ? h * 0.6 : Math.max(h * 0.6, h - 185)));
+
+          if (holo) {
+            const k = Number(holo.dataset.k) || 1;
+            const x = Number(holo.dataset.x ?? city.x);
+            holo.style.opacity = String(fade);
+            holo.style.transform = `translate3d(${x.toFixed(1)}px, ${city.y.toFixed(1)}px, 0) scale(${k.toFixed(3)}) translate(-50%, -100%)`;
+            holo.style.zIndex = String(Math.round(1000 / (1 + city.z)));
+          }
+        }
+
+        const edge = city.edge;
+        if (!edge) continue;
+        const more = chips.get(city);
+        edge.hidden = more === undefined;
+        if (more === undefined) continue;
+        const label = edge.querySelector('.edge-more');
+        if (label) label.textContent = more > 0 ? `+${more}` : '';
+        const side = city.side < 0 ? 'left' : 'right';
+        edge.classList.toggle('is-right', side === 'right');
+        edge.style.setProperty('--slot', String(edgeSlots[side]));
+        edgeSlots[side] += 1;
       }
     }
   }
@@ -646,29 +1195,39 @@ const t = useTranslations(lang);
 
 <style>
   speaking-globe {
-    --globe-core: #18243a;
-    --globe-shell: #0a0d13;
-    --globe-rim: rgba(154, 163, 178, 0.24);
-    --globe-dot: rgba(163, 174, 191, 0.95);
-    --globe-glow: rgba(77, 163, 255, 0.16);
-    --globe-stick: rgba(77, 163, 255, 0.55);
+    --globe-sea-top: #1a2c4f;
+    --globe-sea-bottom: #0b0e14;
+    --globe-dot: #a9bfe3;
+    --globe-rim: #bfe0ff;
+    --globe-haze: #4da3ff;
+    --globe-bloom: #8b5cf6;
+    --holo: #8fd0ff;
+    --holo-fill: rgba(77, 163, 255, 0.16);
+    --holo-solid: rgba(26, 50, 88, 0.88);
+    --holo-glass: rgba(20, 38, 70, 0.8);
+    --holo-glow: rgba(77, 163, 255, 0.55);
 
     display: block;
   }
 
   :global([data-theme='light']) speaking-globe {
-    --globe-core: #ffffff;
-    --globe-shell: #e9eef6;
-    --globe-rim: rgba(91, 102, 117, 0.3);
-    --globe-dot: rgba(91, 102, 117, 0.8);
-    --globe-glow: rgba(11, 111, 216, 0.12);
-    --globe-stick: rgba(11, 111, 216, 0.5);
+    --globe-sea-top: #d7e3f5;
+    --globe-sea-bottom: #fafbfd;
+    --globe-dot: #4f6587;
+    --globe-rim: #0b6fd8;
+    --globe-haze: #3d8fe6;
+    --globe-bloom: #a78bfa;
+    --holo: #0b6fd8;
+    --holo-fill: rgba(11, 111, 216, 0.1);
+    --holo-solid: rgba(224, 236, 251, 0.92);
+    --holo-glass: rgba(238, 245, 254, 0.86);
+    --holo-glow: rgba(11, 111, 216, 0.35);
   }
 
   .stage {
     position: relative;
-    aspect-ratio: 1;
-    width: 100%;
+    height: clamp(440px, 48vw, 680px);
+    overflow: hidden;
     touch-action: pan-y;
     cursor: grab;
   }
@@ -677,18 +1236,235 @@ const t = useTranslations(lang);
     cursor: grabbing;
   }
 
+  /* Lets the planet sink into the page instead of ending in an edge. Markers
+     and tooltips stay out of it, or those in the south would fade as well. */
+  canvas,
+  .holos {
+    -webkit-mask-image: linear-gradient(to bottom, #000 72%, transparent);
+    mask-image: linear-gradient(to bottom, #000 72%, transparent);
+  }
+
   canvas {
+    position: absolute;
+    inset: 0;
     display: block;
     width: 100%;
     height: 100%;
   }
 
+  /* Above the filter chips, lined up with the page column. */
   .hint {
-    margin: 0.4rem 0 0;
-    font-size: 0.78rem;
+    position: absolute;
+    right: max(1.5rem, calc((100% - 62rem) / 2 + 1.5rem));
+    bottom: 8.4rem;
+    z-index: 1300;
+    margin: 0;
+    font-size: 0.74rem;
     letter-spacing: 0.06em;
     text-transform: uppercase;
-    text-align: center;
+    text-align: right;
+    padding: 0.2rem 0.6rem;
+    border-radius: 999px;
+    background: color-mix(in srgb, var(--bg) 70%, transparent);
+    pointer-events: none;
+  }
+
+  /* --- Holograms --- */
+
+  /* Own stacking layer, under every marker and tooltip. */
+  .holos {
+    position: absolute;
+    inset: 0;
+    z-index: 1;
+    pointer-events: none;
+  }
+
+  .holo {
+    position: absolute;
+    left: 0;
+    top: 0;
+    opacity: 0;
+    transform-origin: 0 0;
+    will-change: transform, opacity;
+  }
+
+  .holo.generic {
+    width: 22px;
+    height: 46px;
+  }
+
+  .holo-body {
+    position: relative;
+    width: 100%;
+    height: 100%;
+    transition:
+      opacity 0.5s ease,
+      transform 0.5s var(--ease-out);
+    transform-origin: 50% 100%;
+  }
+
+  .holo-body.is-culled {
+    opacity: 0;
+    transform: scaleY(0.6);
+  }
+
+  .holo svg {
+    position: relative;
+    display: block;
+    width: 100%;
+    height: 100%;
+    overflow: visible;
+    fill: var(--holo-solid);
+    stroke: var(--holo);
+    stroke-width: 1px;
+    stroke-linejoin: round;
+    filter: drop-shadow(0 0 2.5px var(--holo-glow));
+    /* Scan lines, and a fade towards the top like a projection losing focus. */
+    -webkit-mask-image:
+      repeating-linear-gradient(to bottom, #000 0 2px, rgba(0, 0, 0, 0.8) 2px 3px),
+      linear-gradient(to top, #000 55%, rgba(0, 0, 0, 0.75));
+    -webkit-mask-composite: source-in;
+    mask-image:
+      repeating-linear-gradient(to bottom, #000 0 2px, rgba(0, 0, 0, 0.8) 2px 3px),
+      linear-gradient(to top, #000 55%, rgba(0, 0, 0, 0.75));
+    mask-composite: intersect;
+  }
+
+  /* Lines keep their width whatever the scale, so they stay equally crisp.
+     Walls are nearly opaque: they hide the land dots and what stands behind. */
+  .holo svg :global(*) {
+    vector-effect: non-scaling-stroke;
+  }
+
+  .holo svg :global(.glass) {
+    fill: var(--holo-glass);
+  }
+
+  .holo svg :global(.line),
+  .holo svg :global(.fine) {
+    fill: none;
+  }
+
+  .holo svg :global(.fine) {
+    stroke-width: 0.6px;
+    opacity: 0.45;
+  }
+
+  .holo svg :global(.win) {
+    fill: var(--holo);
+    stroke: none;
+    opacity: 0.7;
+  }
+
+  .holo svg :global(.win.dim) {
+    opacity: 0.32;
+  }
+
+  @media (max-width: 640px) {
+    .holo svg {
+      stroke-width: 0.75px;
+    }
+
+    .holo svg :global(.fine) {
+      stroke-width: 0.45px;
+    }
+  }
+
+  /* The projector: a glowing pad on the ground and a cone of light above it. */
+  .pad {
+    position: absolute;
+    left: calc(50% + var(--shift, 0px));
+    bottom: 0;
+    width: max(60%, 28px);
+    height: 10px;
+    border-radius: 50%;
+    background: radial-gradient(closest-side, var(--holo-glow), transparent);
+    transform: translate(-50%, 50%);
+  }
+
+  .cone {
+    position: absolute;
+    left: 50%;
+    bottom: 0;
+    width: 120%;
+    height: 112%;
+    background: linear-gradient(to top, var(--holo-fill), transparent 85%);
+    /* Narrow at the pad, which may sit off-centre when the drawing stepped aside. */
+    clip-path: polygon(calc(46% + var(--shift, 0px)) 100%, calc(54% + var(--shift, 0px)) 100%, 92% 0, 8% 0);
+    transform: translateX(-50%);
+    opacity: 0.8;
+  }
+
+  .generic .cone {
+    width: 16px;
+    clip-path: polygon(calc(30% + var(--shift, 0px)) 100%, calc(70% + var(--shift, 0px)) 100%, 100% 0, 0 0);
+    background: linear-gradient(to top, var(--holo-glow), transparent);
+    opacity: 0.55;
+  }
+
+  .holo.is-picked .holo-body,
+  .holo.is-highlighted .holo-body {
+    --holo-fill: color-mix(in srgb, var(--accent) 28%, transparent);
+    --holo-solid: color-mix(in srgb, var(--accent) 34%, var(--globe-sea-top));
+    filter: brightness(1.15);
+  }
+
+  /* --- Edge chips for cities beyond the horizon --- */
+
+  .edge {
+    position: absolute;
+    top: calc(var(--horizon, 24%) + 26px + var(--slot, 0) * 38px);
+    left: 1rem;
+    z-index: 1400;
+    display: inline-flex;
+    align-items: center;
+    gap: 0.35rem;
+    padding: 0.3rem 0.75rem 0.3rem 0.5rem;
+    font: inherit;
+    font-size: 0.8rem;
+    font-weight: 600;
+    color: var(--text);
+    background: var(--surface-clear);
+    border: 1px solid var(--border);
+    border-radius: 999px;
+    backdrop-filter: blur(8px);
+    cursor: pointer;
+    transition:
+      border-color 0.2s ease,
+      color 0.2s ease;
+  }
+
+  .edge[hidden] {
+    display: none;
+  }
+
+  .edge.is-right {
+    left: auto;
+    right: 1rem;
+    flex-direction: row-reverse;
+    padding: 0.3rem 0.5rem 0.3rem 0.75rem;
+  }
+
+  .edge.is-right .edge-arrow {
+    transform: scaleX(-1);
+  }
+
+  .edge:hover {
+    color: var(--accent);
+    border-color: color-mix(in srgb, var(--accent) 50%, var(--border));
+  }
+
+  .edge-arrow {
+    color: var(--accent);
+  }
+
+  .edge-more {
+    font-weight: 500;
+    color: var(--text-muted);
+  }
+
+  .edge-more:empty {
+    display: none;
   }
 
   /* --- Markers: positioned by the render loop, styled here --- */
@@ -710,6 +1486,24 @@ const t = useTranslations(lang);
 
   .marker[data-muted] {
     pointer-events: none;
+  }
+
+  /* The render loop stacks markers by distance, but whichever one shows its
+     tooltip goes on top of all of them (!important beats the inline z-index). */
+  .marker:focus-visible {
+    z-index: 5000 !important;
+  }
+
+  @media (hover: hover) {
+    .marker:hover {
+      z-index: 5000 !important;
+    }
+  }
+
+  @media (hover: none) {
+    .marker[aria-pressed='true'] {
+      z-index: 5000 !important;
+    }
   }
 
   /* Keeps the small markers comfortably tappable. */
@@ -797,11 +1591,11 @@ const t = useTranslations(lang);
     }
   }
 
-  /* --- Tooltip --- */
+  /* --- Tooltip: below the marker, the landmark stands above it --- */
 
   .tip {
     position: absolute;
-    bottom: calc(100% + 10px);
+    top: calc(100% + 12px);
     left: 50%;
     z-index: 4;
     display: flex;
@@ -825,6 +1619,11 @@ const t = useTranslations(lang);
     transition:
       opacity 0.18s ease,
       visibility 0.18s;
+  }
+
+  .tip-up .tip {
+    top: auto;
+    bottom: calc(100% + 12px);
   }
 
   .align-start .tip {
@@ -878,5 +1677,35 @@ const t = useTranslations(lang);
   .tip-year {
     margin-left: 0.4rem;
     opacity: 0.7;
+  }
+
+  @media (max-width: 640px) {
+    .stage {
+      height: 540px;
+    }
+
+    /* Beside the horizon they would cover London. Down here is open sea, a
+       thumb reaches them, and they are tall enough to hit. */
+    .edge {
+      top: auto;
+      bottom: calc(6.75rem + var(--slot, 0) * 3.1rem);
+      left: 1.5rem;
+      min-height: 44px;
+      padding-inline: 0.7rem 1rem;
+    }
+
+    .edge.is-right {
+      right: 1.5rem;
+      padding-inline: 1rem 0.7rem;
+    }
+
+  }
+
+  /* Dragging is what fingers try anyway, and below this width the line would
+     cover the south of the map. */
+  @media (max-width: 1080px), (hover: none) {
+    .hint {
+      display: none;
+    }
   }
 </style>

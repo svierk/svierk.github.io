@@ -1,8 +1,13 @@
 :root {
   --bg: #0b0e14;
   --bg-raised: #12161f;
-  --bg-card: #151a25;
-  --border: #232a38;
+  --bg-card: #141b2a;
+  --border: #24304a;
+  /* The one surface for cards, tiles and buttons: night-sea blue like the globe,
+     lit from above by a thin edge. `clear` is for what floats on the globe. */
+  --surface: linear-gradient(180deg, rgba(27, 40, 68, 0.86), rgba(17, 23, 37, 0.92));
+  --surface-clear: rgba(20, 29, 49, 0.72);
+  --surface-edge: inset 0 1px 0 rgba(160, 205, 255, 0.09);
   --text: #e6e9ef;
   --text-muted: #9aa3b2;
   --accent: #4da3ff;
@@ -33,7 +38,10 @@
   --bg: #fafbfd;
   --bg-raised: #ffffff;
   --bg-card: #ffffff;
-  --border: #e3e7ee;
+  --border: #d9e3f1;
+  --surface: linear-gradient(180deg, rgba(255, 255, 255, 0.96), rgba(244, 248, 254, 0.94));
+  --surface-clear: rgba(255, 255, 255, 0.76);
+  --surface-edge: inset 0 1px 0 #fff;
   --text: #1a2230;
   --text-muted: #5b6675;
   --accent: #0b6fd8;
@@ -72,6 +80,8 @@ body {
   line-height: 1.65;
   -webkit-font-smoothing: antialiased;
   transition: color 0.25s ease;
+  /* Full-bleed parts (the Speaking globe) use 100vw, which counts the scroll bar. */
+  overflow-x: clip;
 }
 
 /* Decorative color glows behind the whole page. */
@@ -163,7 +173,8 @@ img {
 }
 
 .card {
-  background: var(--bg-card);
+  background: var(--surface);
+  box-shadow: var(--surface-edge);
   border: 1px solid var(--border);
   border-radius: 14px;
   padding: 1.25rem 1.4rem;
@@ -175,7 +186,9 @@ img {
 
 .card:hover {
   border-color: color-mix(in srgb, var(--accent) 55%, var(--border));
-  box-shadow: 0 6px 30px var(--accent-glow);
+  box-shadow:
+    var(--surface-edge),
+    0 6px 30px var(--accent-glow);
   transform: translateY(-2px);
 }
 
@@ -206,9 +219,9 @@ img {
   font-size: 0.9rem;
   font-weight: 600;
   color: var(--text-muted);
-  background: transparent;
-  border: 1px dashed var(--border);
-  border-radius: 12px;
+  background: var(--surface-clear);
+  border: 1px solid var(--border);
+  border-radius: 14px;
   padding: 0.65rem 1rem;
   cursor: pointer;
   transition:
