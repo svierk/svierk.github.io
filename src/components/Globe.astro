@@ -135,6 +135,8 @@ const t = useTranslations(lang);
   /** Size of the landmarks relative to landmarks.ts, on a desktop and on a phone. */
   const HOLO_SIZE = 0.96;
   const HOLO_SIZE_NARROW = 0.725;
+  /** Radius of the light behind the horizon, as a fraction of the stage width. */
+  const BLOOM_REACH = 0.4;
   /** Cities within this many degrees of each other are framed together. */
   const CLUSTER = 25;
   /** Diameter of one land dot, relative to the grid spacing. */
@@ -877,11 +879,13 @@ const t = useTranslations(lang);
       const breathe = this.reduced.matches ? 0.85 : 0.75 + 0.25 * Math.sin(now / 2600);
       ctx.globalAlpha = 0.38 * breathe;
       ctx.translate(w * 0.62, hy);
-      ctx.scale(1, 0.22);
+      // It grows with the window, the sky above the horizon does not: flatten it
+      // so that it has faded out before the canvas ends, or it shows an edge.
+      ctx.scale(1, Math.min(0.22, (hy * 0.94) / (w * BLOOM_REACH)));
       // One light per colour, each fading out along a curve - a single gradient
       // that ends in the last colour reads as a disc with an edge.
       const lights: [string, number, number][] = [
-        [colors.bloom, 0.4, 0.9],
+        [colors.bloom, BLOOM_REACH, 0.9],
         [colors.haze, 0.26, 0.8],
         [colors.rim, 0.13, 0.7],
       ];
